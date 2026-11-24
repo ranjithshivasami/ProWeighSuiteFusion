@@ -18,7 +18,7 @@ namespace ProWeighSuitePlatforms.Infrastructure
     {
         private static readonly IReadOnlyList<string> All = new[] { "Fusion" };
 
-        private static readonly DateTime HardcodedExpiry = new(2026, 11, 21);
+        private static readonly DateTime HardcodedExpiry = new(2027, 11, 23); // extended 1 year from 2026-11-23
 
         private string LicensePath => Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
