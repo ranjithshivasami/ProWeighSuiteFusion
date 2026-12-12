@@ -168,6 +168,11 @@
                                               Command="{Binding ExportCsvCommand}"
                                               Icon="{materialDesign:PackIcon Kind=FileExport}"
                                               Foreground="#424242"/>
+                                    <MenuItem Header="Export tub audit CSV"
+                                              Command="{Binding ExportTubAuditCommand}"
+                                              Icon="{materialDesign:PackIcon Kind=AlertCircleOutline}"
+                                              Foreground="#424242"
+                                              Visibility="{Binding CanExportReports, Converter={StaticResource BoolToVisibilityConverter}}"/>
                                     <Separator/>
                                     <MenuItem Header="{Binding EmailButtonText}"
                                               Command="{Binding EmailReportCommand}"

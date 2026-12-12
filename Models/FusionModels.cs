@@ -76,6 +76,27 @@ namespace ProWeighSuitePlatforms.Models
         public List<string> TubIds { get; set; } = new();
     }
 
+    public sealed class FusionTubSupplierConflict
+    {
+        public string BatchNo { get; set; } = string.Empty;
+        public string TubId { get; set; } = string.Empty;
+        public int SupplierCount { get; set; }
+        public string Suppliers { get; set; } = string.Empty;
+        public string Lots { get; set; } = string.Empty;
+        public int WeighCount { get; set; }
+        public double WeightKg { get; set; }
+        public string FirstAt { get; set; } = string.Empty;
+        public string LastAt { get; set; } = string.Empty;
+    }
+
+    public sealed class FusionTubAssignmentIssue
+    {
+        public string TubId { get; set; } = string.Empty;
+        public string BatchNo { get; set; } = string.Empty;
+        public string Issue { get; set; } = string.Empty;
+        public string Detail { get; set; } = string.Empty;
+    }
+
     public sealed class FusionBatch
     {
         public string BatchNo { get; set; } = string.Empty;

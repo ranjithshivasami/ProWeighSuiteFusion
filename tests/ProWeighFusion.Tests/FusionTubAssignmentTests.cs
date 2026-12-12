@@ -177,6 +177,77 @@ public sealed class FusionTubAssignmentTests : IAsyncLifetime
         Assert.Equal("Prabanjan", assignment.SupplierName);
     }
 
+    [Fact]
+    public async Task Reconciliation_reports_a_tub_weighed_for_two_suppliers()
+    {
+        await SeedBatchAsync("BATCH-R", "virtual");
+        await SeedTubAsync("Tub_1", "EPC-1");
+        await RecordWeighAsync("BATCH-R", "Tub_1", "Prabanjan", 40, 80, "LOT-1");
+        await RecordWeighAsync("BATCH-R", "Tub_1", "Tamil", 38, 76, "LOT-2");
+
+        var conflicts = await _repository.GetTubSupplierConflictsAsync();
+
+        var conflict = Assert.Single(conflicts);
+        Assert.Equal("BATCH-R", conflict.BatchNo);
+        Assert.Equal("Tub_1", conflict.TubId);
+        Assert.Equal(2, conflict.SupplierCount);
+        Assert.Contains("Prabanjan", conflict.Suppliers);
+        Assert.Contains("Tamil", conflict.Suppliers);
+        Assert.Equal(2, conflict.WeighCount);
+    }
+
+    [Fact]
+    public async Task Audit_detects_an_active_assignment_on_a_completed_batch()
+    {
+        await SeedBatchAsync("BATCH-A");
+        await SeedTubAsync("Tub_1", "EPC-1");
+        await _repository.AssignTubsToBatchAsync("BATCH-A", new[] { Group("Prabanjan", "Tub_1") });
+        await _repository.CompleteBatchRunAsync("BATCH-A");
+
+        var issues = await _repository.ValidateTubAssignmentsAsync();
+
+        Assert.Contains(issues, i => i.TubId == "Tub_1" && i.Issue == "Completed batch still assigned");
+    }
+
+    [Fact]
+    public async Task Audit_detects_a_tub_batch_mismatch()
+    {
+        await SeedBatchAsync("BATCH-A");
+        await SeedTubAsync("Tub_1", "EPC-1");
+        await _repository.AssignTubsToBatchAsync("BATCH-A", new[] { Group("Prabanjan", "Tub_1") });
+        await SetLegacyAssignedToAsync("Tub_1", "OTHER-BATCH");
+
+        var issues = await _repository.ValidateTubAssignmentsAsync();
+
+        Assert.Contains(issues, i => i.TubId == "Tub_1" && i.Issue == "Batch mismatch");
+    }
+
+    [Fact]
+    public async Task Audit_is_clean_for_a_healthy_active_assignment()
+    {
+        await SeedBatchAsync("BATCH-H");
+        await SeedTubAsync("Tub_1", "EPC-1");
+        await _repository.AssignTubsToBatchAsync("BATCH-H", new[] { Group("Prabanjan", "Tub_1") });
+
+        var issues = await _repository.ValidateTubAssignmentsAsync();
+
+        Assert.DoesNotContain(issues, i => i.TubId == "Tub_1");
+    }
+
+    private Task RecordWeighAsync(string batchNo, string tubId, string supplier, double kg, int nuts, string lotNo)
+        => _repository.RecordWeighTransactionAsync(new FusionTransaction
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            BatchNo = batchNo,
+            TubId = tubId,
+            SupplierName = supplier,
+            Weight = kg,
+            Uom = "kg",
+            Nuts = nuts,
+            LotNo = lotNo,
+            RecordedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+        });
+
     private async Task SeedBatchAsync(string batchNo, string tubMode = "virtual")
     {
         await _repository.CreateBatchFullAsync(new FusionBatch

@@ -1175,6 +1175,145 @@ namespace ProWeighSuitePlatforms.Data
                 AssignedBy = GetString(reader, "assigned_by"),
             };
 
+        /// <summary>
+        /// Historical reconciliation: one row for every (batch, tub) whose recorded
+        /// weigh transactions reference more than one supplier. New transactions
+        /// cannot create this state; this surfaces legacy data for review.
+        /// </summary>
+        public async Task<List<FusionTubSupplierConflict>> GetTubSupplierConflictsAsync(
+            string? fromDate = null,
+            string? toDate = null)
+        {
+            await using var conn = await OpenAsync();
+            using var cmd = conn.CreateCommand();
+
+            var where = new List<string> { "TRIM(x.supplier_name) <> ''" };
+            if (!string.IsNullOrWhiteSpace(fromDate))
+            {
+                where.Add("date(x.recorded_at) >= date($from)");
+                cmd.Parameters.AddWithValue("$from", fromDate);
+            }
+            if (!string.IsNullOrWhiteSpace(toDate))
+            {
+                where.Add("date(x.recorded_at) <= date($to)");
+                cmd.Parameters.AddWithValue("$to", toDate);
+            }
+
+            cmd.CommandText = $@"
+            SELECT x.batch_no, x.tub_id,
+                   COUNT(DISTINCT LOWER(TRIM(x.supplier_name))) AS supplier_count,
+                   GROUP_CONCAT(DISTINCT x.supplier_name) AS suppliers,
+                   GROUP_CONCAT(DISTINCT NULLIF(TRIM(x.lot_no), '')) AS lots,
+                   COUNT(*) AS weigh_count,
+                   ROUND(SUM(x.weight), 3) AS weight_kg,
+                   MIN(x.recorded_at) AS first_at,
+                   MAX(x.recorded_at) AS last_at
+            FROM fusion_transactions x
+            WHERE {string.Join(" AND ", where)}
+            GROUP BY x.batch_no, x.tub_id
+            HAVING COUNT(DISTINCT LOWER(TRIM(x.supplier_name))) > 1
+            ORDER BY x.batch_no, x.tub_id;";
+
+            var list = new List<FusionTubSupplierConflict>();
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                list.Add(new FusionTubSupplierConflict
+                {
+                    BatchNo = GetString(reader, "batch_no"),
+                    TubId = GetString(reader, "tub_id"),
+                    SupplierCount = reader.IsDBNull(reader.GetOrdinal("supplier_count"))
+                        ? 0 : reader.GetInt32(reader.GetOrdinal("supplier_count")),
+                    Suppliers = GetString(reader, "suppliers"),
+                    Lots = GetString(reader, "lots"),
+                    WeighCount = reader.IsDBNull(reader.GetOrdinal("weigh_count"))
+                        ? 0 : reader.GetInt32(reader.GetOrdinal("weigh_count")),
+                    WeightKg = GetDouble(reader, "weight_kg"),
+                    FirstAt = GetString(reader, "first_at"),
+                    LastAt = GetString(reader, "last_at"),
+                });
+            }
+            return list;
+        }
+
+        /// <summary>
+        /// Audits the current assignment state. Returns problems rather than throwing
+        /// so it can be shown/exported without changing any data.
+        /// </summary>
+        public async Task<List<FusionTubAssignmentIssue>> ValidateTubAssignmentsAsync()
+        {
+            await using var conn = await OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+            SELECT a.tub_id, a.batch_no, 'Missing supplier' AS issue,
+                   'Active assignment has no supplier name' AS detail
+            FROM fusion_tub_assignments a
+            WHERE a.released_at = '' AND TRIM(a.supplier_name) = ''
+
+            UNION ALL
+
+            SELECT a.tub_id, a.batch_no, 'Batch mismatch',
+                   'Tub assigned_to=' ||
+                   COALESCE(NULLIF(TRIM(t.assigned_to), ''), '(blank)') ||
+                   ', assignment batch=' || a.batch_no
+            FROM fusion_tub_assignments a
+            JOIN fusion_tubs t ON t.tub_id = a.tub_id
+            WHERE a.released_at = ''
+              AND TRIM(COALESCE(t.assigned_to, '')) <> a.batch_no
+
+            UNION ALL
+
+            SELECT a.tub_id, a.batch_no, 'Completed batch still assigned',
+                   'Batch status=' || b.status
+            FROM fusion_tub_assignments a
+            JOIN fusion_batches b ON b.batch_no = a.batch_no
+            WHERE a.released_at = ''
+              AND LOWER(b.status) IN ('completed', 'closed')
+
+            UNION ALL
+
+            SELECT t.tub_id, t.assigned_to, 'Missing assignment row',
+                   'assigned_to is set but no active supplier assignment exists'
+            FROM fusion_tubs t
+            WHERE TRIM(COALESCE(t.assigned_to, '')) <> ''
+              AND NOT EXISTS (
+                  SELECT 1 FROM fusion_tub_assignments a
+                  WHERE a.tub_id = t.tub_id AND a.released_at = '')
+
+            UNION ALL
+
+            SELECT a.tub_id, GROUP_CONCAT(DISTINCT a.batch_no), 'Duplicate active assignments',
+                   'Active assignment count=' || COUNT(*)
+            FROM fusion_tub_assignments a
+            WHERE a.released_at = ''
+            GROUP BY a.tub_id
+            HAVING COUNT(*) > 1
+
+            UNION ALL
+
+            SELECT a.tub_id, a.batch_no, 'Missing batch',
+                   'Assignment references a batch that no longer exists'
+            FROM fusion_tub_assignments a
+            LEFT JOIN fusion_batches b ON b.batch_no = a.batch_no
+            WHERE a.released_at = '' AND b.batch_no IS NULL
+
+            ORDER BY issue, batch_no, tub_id;";
+
+            var list = new List<FusionTubAssignmentIssue>();
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                list.Add(new FusionTubAssignmentIssue
+                {
+                    TubId = GetString(reader, "tub_id"),
+                    BatchNo = GetString(reader, "batch_no"),
+                    Issue = GetString(reader, "issue"),
+                    Detail = GetString(reader, "detail"),
+                });
+            }
+            return list;
+        }
+
         public async Task AddInwardConsumptionAsync(string grnNo, double kg, double nuts)
         {
             await using var conn = await OpenAsync();

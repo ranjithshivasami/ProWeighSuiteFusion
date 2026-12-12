@@ -115,6 +115,7 @@ namespace ProWeighSuitePlatforms.ViewModels
 
         public ICommand RefreshCommand { get; }
         public ICommand ExportCsvCommand { get; }
+        public ICommand ExportTubAuditCommand { get; }
         public ICommand EmailReportCommand { get; }
         public ICommand CopyTransactionIdCommand { get; }
         public ICommand CopyBatchNumberCommand { get; }
@@ -160,6 +161,7 @@ namespace ProWeighSuitePlatforms.ViewModels
 
             RefreshCommand = new ViewModels.RelayCommand(async _ => await LoadAsync());
             ExportCsvCommand = new ViewModels.RelayCommand(async _ => await ExportCsvAsync());
+            ExportTubAuditCommand = new ViewModels.RelayCommand(async _ => await ExportTubAuditAsync(), _ => !IsLoading);
             EmailReportCommand = new ViewModels.RelayCommand(async _ => await EmailReportAsync(),
                 _ => ReportData.Count > 0 && CanExportReports && !IsLoading);
             CopyTransactionIdCommand = new ViewModels.RelayCommand(param => CopyToClipboard(param as DataRowView, "id"));
@@ -278,6 +280,67 @@ namespace ProWeighSuitePlatforms.ViewModels
                 row["SNo"] = i++;
         }
 
+
+        private async Task ExportTubAuditAsync()
+        {
+            IsLoading = true;
+            try
+            {
+                var repo = new FusionRepository(_dbPath);
+                var conflicts = await repo.GetTubSupplierConflictsAsync();
+                var issues = await repo.ValidateTubAssignmentsAsync();
+                if (conflicts.Count == 0 && issues.Count == 0)
+                {
+                    StatusText = "Tub audit: no supplier conflicts or assignment issues found.";
+                    return;
+                }
+
+                var dlg = new Microsoft.Win32.SaveFileDialog
+                {
+                    FileName = $"FusionTubAudit_{DateTime.Now:yyyyMMdd_HHmmss}.csv",
+                    Filter = "CSV file (*.csv)|*.csv",
+                };
+                if (dlg.ShowDialog() != true) return;
+
+                static string Csv(string? value)
+                    => "\"" + (value ?? string.Empty).Replace("\"", "\"\"") + "\"";
+
+                var sb = new StringBuilder();
+                sb.AppendLine("TUB SUPPLIER CONFLICTS");
+                sb.AppendLine("Batch,Tub,Supplier Count,Suppliers,Lots,Weigh Count,Weight Kg,First At,Last At");
+                foreach (var c in conflicts)
+                {
+                    sb.AppendLine(string.Join(",",
+                        Csv(c.BatchNo), Csv(c.TubId), c.SupplierCount.ToString(),
+                        Csv(c.Suppliers), Csv(c.Lots), c.WeighCount.ToString(),
+                        c.WeightKg.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),
+                        Csv(c.FirstAt), Csv(c.LastAt)));
+                }
+
+                sb.AppendLine();
+                sb.AppendLine("TUB ASSIGNMENT ISSUES");
+                sb.AppendLine("Tub,Batch,Issue,Detail");
+                foreach (var i in issues)
+                {
+                    sb.AppendLine(string.Join(",",
+                        Csv(i.TubId), Csv(i.BatchNo), Csv(i.Issue), Csv(i.Detail)));
+                }
+
+                await File.WriteAllTextAsync(dlg.FileName, sb.ToString(), Encoding.UTF8);
+                await _audit.LogReportExportedAsync(_username,
+                    "Fusion Tub Assignment Audit (CSV)", conflicts.Count + issues.Count);
+                StatusText = $"Tub audit exported: {conflicts.Count} supplier conflict(s), {issues.Count} assignment issue(s).";
+            }
+            catch (Exception ex)
+            {
+                StatusText = $"Tub audit failed: {ex.Message}";
+                await _audit.LogErrorAsync(_username, "Export Fusion tub audit", ex);
+            }
+            finally
+            {
+                IsLoading = false;
+            }
+        }
 
         private async Task ExportCsvAsync()
         {
