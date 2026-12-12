@@ -773,7 +773,8 @@ namespace ProWeighSuitePlatforms.ViewModels
                 }
                 int activeCount = batches.Count(b => !string.Equals(b.Status, "completed", StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(b.Status, "Closed", StringComparison.OrdinalIgnoreCase));
-                int freeTubs = tubs.Count(t => !t.IsBlocked && string.IsNullOrEmpty(t.AssignedTo) && t.UsedCycles < 2000);
+                var replaceAt = (await repo.GetTubReplacementSettingsAsync()).ReplaceAtCycles;
+                int freeTubs = tubs.Count(t => FusionBatchPlanner.IsEligible(t, replaceAt));
                 PillsNote = batches.Count == 0
                     ? "No batch yet. Create one in the Batch creation tab."
                     : $"{activeCount} active batch(es) · {freeTubs} free tubs in the pool";
@@ -837,7 +838,7 @@ namespace ProWeighSuitePlatforms.ViewModels
                 int doneTubs = lots.Sum(l => l.DoneTubs);
                 double doneKg = lots.Sum(l => l.DoneKg);
                 int doneNuts = lots.Sum(l => l.DoneNuts);
-                int targetTubs = _batch.TargetTubs > 0 ? _batch.TargetTubs : lots.Sum(l => l.Tubs);
+                int targetTubs = BatchTargetTubs(_batch, np, lots);
                 int targetNuts = _batch.TargetNuts > 0 ? _batch.TargetNuts : lots.Sum(l => l.Nuts);
 
                 // Progress reflects the actual completion target: weight first,
@@ -923,8 +924,10 @@ namespace ProWeighSuitePlatforms.ViewModels
 
                 // Add-a-lot panel (only while running and target not covered).
                 int remaining = targetTubs - lots.Sum(l => l.Tubs);
+                var reserved = await repo.GetReservedByGrnAsync();
+                double FreeNuts(FusionInwardRow r) => r.BalanceNuts - (reserved.TryGetValue(r.GrnNo, out var held) ? held.Nuts : 0);
                 var candidates = stock
-                    .Where(r => r.DaysLeft >= 0 && r.BalanceNuts >= np && !string.IsNullOrWhiteSpace(r.GrnNo))
+                    .Where(r => r.DaysLeft >= 0 && FreeNuts(r) >= np && !string.IsNullOrWhiteSpace(r.GrnNo))
                     .OrderBy(r => r.BestBefore, StringComparer.Ordinal)
                     .ThenBy(r => r.InwardDate, StringComparer.Ordinal)
                     .ToList();
@@ -942,7 +945,7 @@ namespace ProWeighSuitePlatforms.ViewModels
                 {
                     AddLotVisible = true;
                     var first = candidates[0];
-                    int n0 = Math.Min(remaining, (int)Math.Floor(first.BalanceNuts / np));
+                    int n0 = Math.Min(remaining, (int)Math.Floor(FreeNuts(first) / np));
                     AddLotHead = $"Add a lot to {_batch.BatchNo} · remaining to allocate: {remaining:N0} tubs ({(remaining * np):N0} coconuts) · {freeTubs} free tubs in the pool";
                     AddLotNote = string.Empty;
                     if (string.IsNullOrWhiteSpace(SelectedCandidateGrn) || !candidates.Any(c => string.Equals(c.GrnNo, SelectedCandidateGrn, StringComparison.OrdinalIgnoreCase)))
@@ -1472,6 +1475,11 @@ namespace ProWeighSuitePlatforms.ViewModels
             }
         }
 
+        private static int BatchTargetTubs(FusionBatch b, int np, IEnumerable<FusionPlanLot> lots)
+            => b.TargetTubs > 0 ? b.TargetTubs
+                : b.TargetKg > 0 && b.TargetApwKg > 0 ? (int)Math.Ceiling(Math.Round(b.TargetKg / b.TargetApwKg) / np)
+                : lots.Sum(l => l.Tubs);
+
         public async Task AddLotAsync()
         {
             if (_batch == null || !IsRunning) return;
@@ -1499,6 +1507,24 @@ namespace ProWeighSuitePlatforms.ViewModels
                 }
                 int np = Math.Max(1, _batch.NutsPerTub);
                 var existing = await repo.GetPlanLotsAsync(_batch.BatchNo);
+                var reserved = await repo.GetReservedByGrnAsync();
+                double freeNuts = cand.BalanceNuts - (reserved.TryGetValue(cand.GrnNo, out var held) ? held.Nuts : 0);
+                if (cand.DaysLeft < expiredBelow)
+                {
+                    AddLotNote = $"{cand.GrnNo} is expired and cannot be used.";
+                    return;
+                }
+                if (tubs * (double)np > freeNuts)
+                {
+                    AddLotNote = $"{cand.GrnNo} has {Math.Max(0, freeNuts):N0} nuts free after planned lots; {tubs} tub(s) need {tubs * np:N0}.";
+                    return;
+                }
+                int remainingTubs = BatchTargetTubs(_batch, np, existing) - existing.Sum(l => l.Tubs);
+                if (tubs > remainingTubs)
+                {
+                    AddLotNote = $"Only {Math.Max(0, remainingTubs):N0} tub(s) left to allocate for {_batch.BatchNo}.";
+                    return;
+                }
                 var sups = existing.Select(l => l.SupplierName)
                     .Concat(new[] { cand.SupplierName })
                     .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -1509,11 +1535,32 @@ namespace ProWeighSuitePlatforms.ViewModels
                     : "Orange";
                 double apw = cand.CoconutCount > 0 ? cand.WeightKg / cand.CoconutCount : _batch.TargetApwKg;
                 var allTubs = await repo.GetTubsAsync();
-                var free = allTubs.Where(t => string.IsNullOrEmpty(t.AssignedTo) && !t.IsBlocked && t.UsedCycles < 2000
+                var replaceAt = (await repo.GetTubReplacementSettingsAsync()).ReplaceAtCycles;
+                var freeTubs = allTubs.Where(t => FusionBatchPlanner.IsEligible(t, replaceAt)
                         && (colour == "Mixed" || colour == "Virtual" || string.Equals(t.Colour, colour, StringComparison.OrdinalIgnoreCase)))
                     .OrderBy(t => t.UsedCycles)
                     .Take(Math.Max(2, tubs))
-                    .Select(t => t.TubId).ToList();
+                    .ToList();
+                if (freeTubs.Count == 0)
+                {
+                    AddLotNote = $"No free tub is available in the {colour.ToLowerInvariant()} pool.";
+                    return;
+                }
+                var free = freeTubs.Select(t => t.TubId).ToList();
+                if (!string.Equals(colour, "Virtual", StringComparison.OrdinalIgnoreCase))
+                {
+                    int poolLoads = existing.Where(l => string.Equals(l.Colour, colour, StringComparison.OrdinalIgnoreCase))
+                        .Sum(l => Math.Max(0, l.Tubs - l.DoneTubs)) + tubs;
+                    var batchTubs = allTubs.Where(t => string.Equals(t.AssignedTo, _batch.BatchNo, StringComparison.OrdinalIgnoreCase)
+                        && (colour == "Mixed" || string.Equals(t.Colour, colour, StringComparison.OrdinalIgnoreCase)));
+                    var poolAfter = batchTubs.Concat(freeTubs).ToList();
+                    int worst = poolAfter.Max(t => t.UsedCycles) + (int)Math.Ceiling((double)poolLoads / poolAfter.Count);
+                    if (worst > replaceAt)
+                    {
+                        AddLotNote = $"Adding {tubs} tub(s) would take the {colour.ToLowerInvariant()} pool to {worst:N0} cycles per tub (limit {replaceAt:N0}).";
+                        return;
+                    }
+                }
                 var lot = new FusionPlanLot
                 {
                     LotNo = $"LOT-{existing.Count + 1}",

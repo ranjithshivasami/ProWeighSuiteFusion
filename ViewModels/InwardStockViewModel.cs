@@ -150,16 +150,13 @@ namespace ProWeighSuitePlatforms.ViewModels
             {
                 if (SetProperty(ref _materialName, value))
                 {
-                    // Shelf life comes from the materials master (shelf_life column).
-                    if (!string.IsNullOrWhiteSpace(value) && _materialShelf.TryGetValue(value.Trim(), out var shelf) && shelf > 0)
-                        ShelfLifeText = shelf.ToString();
                     ValidateMaterialName();
                     Recalc();
                 }
             }
         }
         private string _shelfLifeText = string.Empty;
-        public string ShelfLifeText { get => _shelfLifeText; set { if (SetProperty(ref _shelfLifeText, value)) Recalc(); } }
+        public string ShelfLifeText { get => _shelfLifeText; set { if (SetProperty(ref _shelfLifeText, value)) { ValidateShelfLifeText(); Recalc(); } } }
         private string _weightKgText = string.Empty;
         public string WeightKgText { get => _weightKgText; set { if (SetProperty(ref _weightKgText, value)) { ValidateWeightKgText(); Recalc(); } } }
         private string _countText = string.Empty;
@@ -175,6 +172,8 @@ namespace ProWeighSuitePlatforms.ViewModels
         public string? BayIdError { get => _bayIdError; private set => SetProperty(ref _bayIdError, value); }
         private string? _materialNameError;
         public string? MaterialNameError { get => _materialNameError; private set => SetProperty(ref _materialNameError, value); }
+        private string? _shelfLifeTextError;
+        public string? ShelfLifeTextError { get => _shelfLifeTextError; private set => SetProperty(ref _shelfLifeTextError, value); }
         private string? _weightKgTextError;
         public string? WeightKgTextError { get => _weightKgTextError; private set => SetProperty(ref _weightKgTextError, value); }
         private string? _countTextError;
@@ -185,6 +184,7 @@ namespace ProWeighSuitePlatforms.ViewModels
             || !string.IsNullOrEmpty(SupplierNameError)
             || !string.IsNullOrEmpty(BayIdError)
             || !string.IsNullOrEmpty(MaterialNameError)
+            || !string.IsNullOrEmpty(ShelfLifeTextError)
             || !string.IsNullOrEmpty(WeightKgTextError)
             || !string.IsNullOrEmpty(CountTextError);
 
@@ -308,14 +308,20 @@ namespace ProWeighSuitePlatforms.ViewModels
             double.TryParse(WeightKgText, out var w);
             double.TryParse(CountText, out var c);
             int.TryParse(ShelfLifeText, out var sl);
-            if (sl <= 0) sl = 0;
             ApwText = (w > 0 && c > 0) ? (w / c).ToString("F3") : string.Empty;
             var d = InwardDate ?? DateTime.Today;
-            var bb = d.AddDays(sl);
-            BestBeforeText = bb.ToString("yyyy-MM-dd");
             NextGrnText = IsEditing ? EditingGrnNo : $"GRN-{_nextGrn}";
-            int left = (bb.Date - DateTime.Today).Days;
-            ConditionText = FusionConditions.ForPreview(left, _nearExpiryDays, _expiredBelowDays);
+            if (sl > 0)
+            {
+                var bb = d.AddDays(sl);
+                BestBeforeText = bb.ToString("yyyy-MM-dd");
+                ConditionText = FusionConditions.ForPreview((bb.Date - DateTime.Today).Days, _nearExpiryDays, _expiredBelowDays);
+            }
+            else
+            {
+                BestBeforeText = string.Empty;
+                ConditionText = string.Empty;
+            }
         }
 
         internal static string? ValidateTicketNo(string? ticket)
@@ -350,6 +356,18 @@ namespace ProWeighSuitePlatforms.ViewModels
                 return null;
             if (string.IsNullOrWhiteSpace(name))
                 return "Material is required.";
+            return null;
+        }
+
+        internal static string? ValidateShelfLife(string? text)
+        {
+            var v = (text ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(v))
+                return "Shelf life is required.";
+            if (!int.TryParse(v, out var days) || days <= 0)
+                return "Shelf life must be a whole number greater than 0.";
+            if (days > 9999)
+                return "Shelf life must not exceed 9999 days.";
             return null;
         }
 
@@ -426,6 +444,7 @@ namespace ProWeighSuitePlatforms.ViewModels
                 && !BayNames.Any(n => string.Equals(n, (BayId ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase)))
                 BayIdError = "Select an active bay.";
         }
+        private void ValidateShelfLifeText() => ShelfLifeTextError = ValidateShelfLife(ShelfLifeText);
         private void ValidateWeightKgText() => WeightKgTextError = ValidateWeight(WeightKgText);
         private void ValidateCountText() => CountTextError = ValidateCount(CountText);
 
@@ -436,6 +455,7 @@ namespace ProWeighSuitePlatforms.ViewModels
             ValidateSupplierName();
             ValidateMaterialName();
             ValidateBayId();
+            ValidateShelfLifeText();
             ValidateWeightKgText();
             ValidateCountText();
         }
@@ -446,6 +466,7 @@ namespace ProWeighSuitePlatforms.ViewModels
             : !string.IsNullOrEmpty(SupplierNameError) ? SupplierNameError
             : !string.IsNullOrEmpty(MaterialNameError) ? MaterialNameError
             : !string.IsNullOrEmpty(BayIdError) ? BayIdError
+            : !string.IsNullOrEmpty(ShelfLifeTextError) ? ShelfLifeTextError
             : !string.IsNullOrEmpty(WeightKgTextError) ? WeightKgTextError
             : !string.IsNullOrEmpty(CountTextError) ? CountTextError
             : null;
@@ -486,20 +507,7 @@ namespace ProWeighSuitePlatforms.ViewModels
                 if (!string.IsNullOrEmpty(MaterialName) && !_materialShelf.ContainsKey(MaterialName))
                     MaterialName = string.Empty;
                 if (string.IsNullOrEmpty(MaterialName) && names.Count > 0)
-                {
-                    // Default to first material so shelf life auto-fills from master.
-                    _materialName = names[0];
-                    RaisePropertyChanged(nameof(MaterialName));
-                    if (_materialShelf.TryGetValue(names[0], out var shelf) && shelf > 0)
-                        _shelfLifeText = shelf.ToString();
-                    RaisePropertyChanged(nameof(ShelfLifeText));
-                }
-                else if (!string.IsNullOrEmpty(MaterialName)
-                    && _materialShelf.TryGetValue(MaterialName, out var cur) && cur > 0
-                    && (!int.TryParse(ShelfLifeText, out var existing) || existing <= 0))
-                {
-                    ShelfLifeText = cur.ToString();
-                }
+                    MaterialName = names[0];
 
                 _nextGrn = await repo.GetInwardSequenceAsync();
 
@@ -541,11 +549,7 @@ namespace ProWeighSuitePlatforms.ViewModels
             var bay = (BayId ?? string.Empty).Trim();
             TryParsePositive(WeightKgText, out var w);
             TryParseCount(CountText, out var c);
-            // Shelf life always comes from the materials master when a material is chosen.
-            int sl;
-            if (!string.IsNullOrWhiteSpace(MaterialName) && _materialShelf.TryGetValue(MaterialName.Trim(), out var masterShelf) && masterShelf > 0)
-                sl = masterShelf;
-            else if (!int.TryParse(ShelfLifeText, out sl) || sl <= 0) sl = 0;
+            int.TryParse(ShelfLifeText, out var sl);
             try
             {
                 var repo = new FusionRepository(AppConfigurationManager.GetDatabasePath());
@@ -584,9 +588,9 @@ namespace ProWeighSuitePlatforms.ViewModels
                     AuditCategory.Transaction, AuditSeverity.Info,
                     null, $"GRN={grn}; Supplier={supplier}; Material={material}; Bay={bay}; WeightKg={w}; Nuts={c}; ShelfLifeDays={sl}");
                 StatusText = $"{grn} saved to {supplier}'s account, bay {bay}, APW {(w / c):F3}.";
-                TicketNo = BayId = WeightKgText = CountText = string.Empty;
+                TicketNo = BayId = ShelfLifeText = WeightKgText = CountText = string.Empty;
                 // Clearing fires live validation — reset errors so a fresh form shows no red messages.
-                TicketNoError = BayIdError = WeightKgTextError = CountTextError = null;
+                TicketNoError = BayIdError = ShelfLifeTextError = WeightKgTextError = CountTextError = null;
                 await LoadAsync();
             }
             catch (Exception ex)
@@ -615,13 +619,13 @@ namespace ProWeighSuitePlatforms.ViewModels
                 InwardDate = DateTime.Today;
             SupplierName = row.SupplierName ?? string.Empty;
             MaterialName = row.MaterialName ?? string.Empty;
-            // Keep the stored shelf life (master may have changed since entry).
-            ShelfLifeText = row.ShelfLifeDays.ToString();
+            // Keep the stored shelf life so it can be reviewed or corrected on edit.
+            ShelfLifeText = row.ShelfLifeDays > 0 ? row.ShelfLifeDays.ToString() : string.Empty;
             BayId = row.BayId ?? string.Empty;
             WeightKgText = row.WeightKg.ToString(CultureInfo.InvariantCulture);
             CountText = row.CoconutCount.ToString("F0", CultureInfo.InvariantCulture);
             TicketNoError = InwardDateError = SupplierNameError = MaterialNameError
-                = BayIdError = WeightKgTextError = CountTextError = null;
+                = BayIdError = ShelfLifeTextError = WeightKgTextError = CountTextError = null;
             IsEditing = true;
             IsFormExpanded = true;
             Recalc();
@@ -632,9 +636,9 @@ namespace ProWeighSuitePlatforms.ViewModels
         {
             IsEditing = false;
             EditingGrnNo = string.Empty;
-            TicketNo = BayId = WeightKgText = CountText = string.Empty;
+            TicketNo = BayId = ShelfLifeText = WeightKgText = CountText = string.Empty;
             TicketNoError = InwardDateError = SupplierNameError = MaterialNameError
-                = BayIdError = WeightKgTextError = CountTextError = null;
+                = BayIdError = ShelfLifeTextError = WeightKgTextError = CountTextError = null;
             Recalc();
         }
 
@@ -651,10 +655,7 @@ namespace ProWeighSuitePlatforms.ViewModels
             var bay = (BayId ?? string.Empty).Trim();
             TryParsePositive(WeightKgText, out var w);
             TryParseCount(CountText, out var c);
-            int sl;
-            if (!string.IsNullOrWhiteSpace(material) && _materialShelf.TryGetValue(material, out var masterShelf) && masterShelf > 0)
-                sl = masterShelf;
-            else if (!int.TryParse(ShelfLifeText, out sl) || sl <= 0) sl = 0;
+            int.TryParse(ShelfLifeText, out var sl);
             try
             {
                 var repo = new FusionRepository(AppConfigurationManager.GetDatabasePath());

@@ -237,7 +237,16 @@
                                            Visibility="{Binding BayIdError, Converter={StaticResource NullToVisibilityConverter}}"/>
                             </StackPanel>
                             <StackPanel Margin="6,8,6,8" VerticalAlignment="Top">
-                                <TextBox Style="{StaticResource FormTextBoxStyle}" Text="{Binding ShelfLifeText, Mode=OneWay}" IsReadOnly="True" materialDesign:HintAssist.Hint="Shelf life (auto)" ToolTip="Shelf life fetched from materials master"/>
+                                <TextBox Style="{StaticResource FormTextBoxStyle}" Text="{Binding ShelfLifeText, UpdateSourceTrigger=PropertyChanged}" MaxLength="4" behaviors:NumericInputBehavior.Mode="Integer" ToolTip="Shelf life in days for this inward entry">
+                                    <materialDesign:HintAssist.Hint>
+                                        <TextBlock FontSize="14">
+                                            <Run Text="*" Foreground="Red"/>
+                                            <Run Text=" Shelf life (days)"/>
+                                        </TextBlock>
+                                    </materialDesign:HintAssist.Hint>
+                                </TextBox>
+                                <TextBlock Text="{Binding ShelfLifeTextError}" FontSize="11" Foreground="#C81E1E" Margin="4,2,0,0" TextWrapping="Wrap"
+                                           Visibility="{Binding ShelfLifeTextError, Converter={StaticResource NullToVisibilityConverter}}"/>
                             </StackPanel>
                             <StackPanel Margin="6,8,6,8" VerticalAlignment="Top">
                                 <TextBox Style="{StaticResource FormTextBoxStyle}" Text="{Binding WeightKgText, UpdateSourceTrigger=PropertyChanged}">

@@ -1,6 +1,6 @@
 // Fusion batch creation + FEFO lot planning (mirrors fusion_link_v3_ui.html tab t3).
-// Targets -> live FEFO pick list -> colour/virtual tub assignment -> 6 checks ->
-// create batch (persists fusion_batches + fusion_plan_lots). fusion_* only.
+// Targets -> live FEFO pick list (or manual supplier rows) -> colour/virtual tub assignment ->
+// blocking checks -> create batch (persists fusion_batches + fusion_plan_lots). fusion_* only.
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -18,8 +18,10 @@ namespace ProWeighSuitePlatforms.ViewModels
     public sealed class BatchCheck
     {
         public bool Passed { get; set; }
+        public bool Blocking { get; set; } = true;
         public string Title { get; set; } = string.Empty;
         public string Detail { get; set; } = string.Empty;
+        public string Label => Passed ? "Pass" : Blocking ? "Check" : "Warning";
     }
 
     public sealed class AssignGroup : ViewModels.BaseViewModel
@@ -34,21 +36,29 @@ namespace ProWeighSuitePlatforms.ViewModels
         public string Summary { get => _summary; set => SetProperty(ref _summary, value); }
     }
 
-    internal sealed class StockSlice
+    public sealed class ManualAllocRow : ViewModels.BaseViewModel
     {
-        public string GrnNo = string.Empty;
-        public string Supplier = string.Empty;
-        public string Bay = string.Empty;
-        public string Date = string.Empty;
-        public string BestBefore = string.Empty;
-        public int DaysLeft;
-        public double Apw;
-        public double AvailNuts;
-        public double WeightKg;
-        // Balance weight available for planning: gross weight minus the 5 inward
-        // deductions minus already-consumed weight (matches the inward register's Bal kg).
-        public double AvailableKg;
-        public double CoconutCount;
+        private readonly Action _onChanged;
+
+        public ManualAllocRow(Action onChanged)
+        {
+            _onChanged = onChanged;
+        }
+
+        private string? _supplier;
+        public string? Supplier { get => _supplier; set { if (SetProperty(ref _supplier, value)) _onChanged(); } }
+
+        private string _weightText = string.Empty;
+        public string WeightText { get => _weightText; set { if (SetProperty(ref _weightText, value ?? string.Empty)) _onChanged(); } }
+
+        private string _availableText = string.Empty;
+        public string AvailableText { get => _availableText; set => SetProperty(ref _availableText, value); }
+
+        private string _loadsText = string.Empty;
+        public string LoadsText { get => _loadsText; set => SetProperty(ref _loadsText, value); }
+
+        private string? _errorText;
+        public string? ErrorText { get => _errorText; set => SetProperty(ref _errorText, value); }
     }
 
     public sealed class FusionBatchViewModel : ViewModels.BaseViewModel
@@ -58,14 +68,16 @@ namespace ProWeighSuitePlatforms.ViewModels
         private readonly AuditService _audit = new();
         private readonly string _username;
 
-        public List<string> SupplierModes { get; } = new() { "Auto FEFO (any suppliers)", "Single supplier" };
+        private const string ManualSupplierLabel = "Manual (suppliers & weights)";
+
+        public List<string> SupplierModes { get; } = new() { "Auto FEFO (any suppliers)", ManualSupplierLabel };
         public List<string> TubModes { get; } = new() { "Colour based (orange / blue)", "Virtual (scan tub EPC)" };
         public List<string> LotModes { get; } = new() { "Auto FEFO, all lots now", "Auto FEFO, first lot only", "Supplier wise, add lots manually" };
         public ObservableCollection<string> SupplierNames { get; } = new();
 
         private List<FusionSupplier> _suppliers = new();
-        private List<FusionInward> _inward = new();
-        private List<FusionTub> _tubs = new();
+        private FusionPlanData _data = new();
+        private bool _loaded;
         private readonly Dictionary<string, List<string>> _asg = new(StringComparer.OrdinalIgnoreCase);
         private string _assignNote = string.Empty;
 
@@ -79,18 +91,31 @@ namespace ProWeighSuitePlatforms.ViewModels
         private string _batchNo = string.Empty;
         public string BatchNo { get => _batchNo; private set => SetProperty(ref _batchNo, value); }
         private string _supplierMode = "Auto FEFO (any suppliers)";
-        public string SupplierMode { get => _supplierMode; set { if (SetProperty(ref _supplierMode, value)) { RaisePropertyChanged(nameof(IsSingle)); Replan(); } } }
-        public bool IsSingle => SupplierMode == "Single supplier";
-        private string _singleSupplier = string.Empty;
-        public string SingleSupplier { get => _singleSupplier; set { if (SetProperty(ref _singleSupplier, value)) Replan(); } }
+        public string SupplierMode
+        {
+            get => _supplierMode;
+            set
+            {
+                if (!SetProperty(ref _supplierMode, value)) return;
+                RaisePropertyChanged(nameof(IsManualAlloc));
+                RaisePropertyChanged(nameof(IsLotModeEnabled));
+                if (IsManualAlloc && ManualRows.Count == 0) ManualRows.Add(NewManualRow());
+                Replan();
+            }
+        }
+        public bool IsManualAlloc => SupplierMode == ManualSupplierLabel;
+        public bool IsLotModeEnabled => !IsManualAlloc;
         private string _tubMode = "Colour based (orange / blue)";
         public string TubMode { get => _tubMode; set { if (SetProperty(ref _tubMode, value)) Replan(); } }
         public bool IsVirtual => TubMode.StartsWith("Virtual", StringComparison.Ordinal);
         private string _lotMode = "Auto FEFO, all lots now";
         public string LotMode { get => _lotMode; set { if (SetProperty(ref _lotMode, value)) Replan(); } }
-        public bool IsManual => LotMode.StartsWith("Supplier wise", StringComparison.Ordinal);
+        public bool IsLotManual => !IsManualAlloc && LotMode.StartsWith("Supplier wise", StringComparison.Ordinal);
+        private bool FirstLotOnly => !IsManualAlloc && LotMode.StartsWith("Auto FEFO, first", StringComparison.Ordinal);
         private string _targetWeight = string.Empty;
         public string TargetWeight { get => _targetWeight; set { if (SetProperty(ref _targetWeight, value)) Replan(); } }
+        private string? _targetWeightError;
+        public string? TargetWeightError { get => _targetWeightError; private set => SetProperty(ref _targetWeightError, value); }
         private string _targetApw = "0.5";
         public string TargetApw { get => _targetApw; set { if (SetProperty(ref _targetApw, value)) Replan(); } }
         private string _nutsPerTub = "50";
@@ -105,12 +130,18 @@ namespace ProWeighSuitePlatforms.ViewModels
         private string _bluePool = "-";
         public string BluePool { get => _bluePool; private set => SetProperty(ref _bluePool, value); }
 
+        public ObservableCollection<ManualAllocRow> ManualRows { get; } = new();
+        private string _manualSummary = string.Empty;
+        public string ManualSummary { get => _manualSummary; private set => SetProperty(ref _manualSummary, value); }
+
         // ---- plan outputs ----
         public ObservableCollection<FusionPlanLot> PlanLots { get; } = new();
         public ObservableCollection<AssignGroup> AssignGroups { get; } = new();
         public ObservableCollection<BatchCheck> Checks { get; } = new();
         private string _planNotice = string.Empty;
         public string PlanNotice { get => _planNotice; private set => SetProperty(ref _planNotice, value); }
+        private string? _createBlockedReason;
+        public string? CreateBlockedReason { get => _createBlockedReason; private set => SetProperty(ref _createBlockedReason, value); }
 
         private string _kpiCount = "-"; public string KpiCount { get => _kpiCount; private set => SetProperty(ref _kpiCount, value); }
         private string _kpiTubs = "-"; public string KpiTubs { get => _kpiTubs; private set => SetProperty(ref _kpiTubs, value); }
@@ -149,17 +180,21 @@ namespace ProWeighSuitePlatforms.ViewModels
         public ICommand ClearAssignCommand { get; }
         public ICommand ScanTubCommand { get; }
         public ICommand ToggleFormCommand { get; }
+        public ICommand AddRowCommand { get; }
+        public ICommand RemoveRowCommand { get; }
 
         public FusionBatchViewModel(string username = "System")
         {
             _username = string.IsNullOrWhiteSpace(username) ? "System" : username;
             RefreshCommand = new ViewModels.RelayCommand(async _ => await LoadAsync());
-            CreateBatchCommand = new ViewModels.RelayCommand(async _ => await CreateBatchAsync(), _ => CanCreate || IsManual);
+            CreateBatchCommand = new ViewModels.RelayCommand(async _ => await CreateBatchAsync(), _ => CanCreate);
             CloseBatchCommand = new ViewModels.RelayCommand(async _ => await CloseBatchAsync());
             AutoAssignCommand = new ViewModels.RelayCommand(p => { if (p is AssignGroup g) AutoAssign(g); });
             ClearAssignCommand = new ViewModels.RelayCommand(p => { if (p is AssignGroup g) { _asg[g.Supplier] = new List<string>(); _assignNote = string.Empty; Replan(); } });
             ScanTubCommand = new ViewModels.RelayCommand(p => { if (p is AssignGroup g) ScanTub(g); });
             ToggleFormCommand = new ViewModels.RelayCommand(_ => IsFormExpanded = !IsFormExpanded);
+            AddRowCommand = new ViewModels.RelayCommand(_ => AddManualRow());
+            RemoveRowCommand = new ViewModels.RelayCommand(p => { if (p is ManualAllocRow row && ManualRows.Remove(row)) Replan(); });
             _ = LoadAsync();
         }
 
@@ -167,208 +202,147 @@ namespace ProWeighSuitePlatforms.ViewModels
             => double.TryParse(s, out var v) && v > 0 ? v : dflt;
         private static int NumInt(string s, int dflt)
             => int.TryParse(s, out var v) && v > 0 ? v : dflt;
-
-        private bool Eligible(FusionTub t) => !t.IsBlocked && string.IsNullOrEmpty(t.AssignedTo) && t.UsedCycles < 2000;
-
-        private int _expiredBelowDays = FusionSettingsDefaults.ExpiredBelowDays;
-
-        private List<StockSlice> UsableSlices(bool single, string singleName, int nutsPerTub)
+        private static double ParseKg(string? s)
+            => double.TryParse(s, out var v) && v > 0 ? v : 0;
+        private static int TargetTubsFor(double tw, double ta, int np)
         {
-            var list = new List<StockSlice>();
-            foreach (var g in _inward)
-            {
-                if (single && !string.Equals(g.SupplierName, singleName, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                string date = !string.IsNullOrEmpty(g.InwardDate) ? g.InwardDate
-                    : (g.ReceivedAt.Length >= 10 ? g.ReceivedAt[..10] : DateTime.Today.ToString("yyyy-MM-dd"));
-                var bb = FusionConditions.BestBefore(date, g.ShelfLifeDays);
-                int left = (bb.Date - DateTime.Today).Days;
-                if (left < _expiredBelowDays) continue;
-                double q = g.SampleKg + g.SpoilKg + g.WaterLossKg + g.BrokenKg + g.RejectionKg;
-                double avail = g.WeightKg - q;
-                double availNuts = (g.WeightKg > 0 && g.CoconutCount > 0)
-                    ? Math.Round(avail * g.CoconutCount / g.WeightKg) - g.ConsumedNuts : 0;
-                if (availNuts < nutsPerTub) continue;
-                list.Add(new StockSlice
-                {
-                    GrnNo = g.GrnNo,
-                    Supplier = g.SupplierName,
-                    Bay = g.BayId,
-                    Date = date,
-                    BestBefore = bb.ToString("yyyy-MM-dd"),
-                    DaysLeft = left,
-                    Apw = g.CoconutCount > 0 ? g.WeightKg / g.CoconutCount : 0,
-                    AvailNuts = availNuts,
-                    WeightKg = g.WeightKg,
-                    AvailableKg = avail - g.ConsumedKg,
-                    CoconutCount = g.CoconutCount,
-                });
-            }
-            list.Sort((a, b) => a.DaysLeft != b.DaysLeft ? a.DaysLeft.CompareTo(b.DaysLeft)
-                : string.Compare(a.Date, b.Date, StringComparison.Ordinal));
-            return list;
+            int count = (int)Math.Round(tw / ta);
+            return (int)Math.Ceiling((double)count / np);
+        }
+
+        private bool Eligible(FusionTub t) => FusionBatchPlanner.IsEligible(t, _data.ReplaceAtCycles);
+
+        private PlanRequest BuildRequest(double tw, double ta, int np, double th, double lp) => new()
+        {
+            Mode = IsManualAlloc ? PlanSupplierMode.Manual : PlanSupplierMode.Auto,
+            ManualRows = ManualRows.Select(x => new ManualSupplierRow { Supplier = x.Supplier ?? string.Empty, WeightText = x.WeightText }).ToList(),
+            VirtualTubs = IsVirtual,
+            FirstLotOnly = FirstLotOnly,
+            VirtualAssignments = _asg,
+            TargetKg = tw,
+            TargetApw = ta,
+            NutsPerTub = np,
+            TargetHours = th,
+            LoopMin = lp,
+        };
+
+        private ManualAllocRow NewManualRow() => new(() => Replan());
+
+        private void AddManualRow()
+        {
+            ManualRows.Add(NewManualRow());
+            Replan();
+        }
+
+        private void ShowKpis(int nuts, int loads, double th)
+        {
+            KpiCount = nuts > 0 ? $"{nuts:N0} nuts" : "-";
+            KpiTubs = loads > 0 ? $"{loads:N0}" : "-";
+            KpiTph = loads > 0 && th > 0 ? $"{loads / th:N0}" : "-";
+            KpiTpm = loads > 0 && th > 0 ? (loads / th / 60).ToString("F2") : "-";
+            KpiInterval = loads > 0 && th > 0 ? $"{th * 3600 / loads:F1} s/tub" : "-";
         }
 
         private void Replan()
         {
-            if (_inward == null || _tubs == null) return;
+            if (!_loaded) return;
             try
             {
-                double tw = Num(TargetWeight, 100000);
+                double tw = Num(TargetWeight, 0);
                 double ta = Num(TargetApw, 0.5);
                 int np = NumInt(NutsPerTub, 50);
                 double th = Num(TargetHours, 16);
                 double lp = Num(LoopMin, 10);
-                bool virt = IsVirtual;
-                bool single = IsSingle;
 
-                int po = _tubs.Count(t => t.Colour == "Orange" && Eligible(t));
-                int pb = _tubs.Count(t => t.Colour == "Blue" && Eligible(t));
-                OrangePool = po.ToString();
-                BluePool = pb.ToString();
-
-                int count = (int)Math.Round(tw / ta);
-                int tubsNeeded = (int)Math.Ceiling((double)count / np);
-                double tpm = th > 0 ? tubsNeeded / th / 60 : 0;
-
-                KpiCount = $"{count:N0} nuts";
-                KpiTubs = $"{tubsNeeded:N0}";
-                KpiTph = th > 0 ? $"{(tubsNeeded / th):N0}" : "-";
-                KpiTpm = tpm.ToString("F2");
-                KpiInterval = tubsNeeded > 0 ? $"{(th * 3600 / tubsNeeded):F1} s/tub" : "-";
+                TargetWeightError = tw > 0 ? null : "Enter the target weight (kg)";
+                OrangePool = _data.Tubs.Count(t => t.Colour == "Orange" && Eligible(t)).ToString();
+                BluePool = _data.Tubs.Count(t => t.Colour == "Blue" && Eligible(t)).ToString();
 
                 PlanLots.Clear();
                 AssignGroups.Clear();
                 Checks.Clear();
                 PlanNotice = string.Empty;
+                ManualSummary = string.Empty;
 
-                if (IsManual)
+                if (IsLotManual)
                 {
+                    ShowKpis((int)Math.Round(tw / ta), TargetTubsFor(tw, ta, np), th);
                     KpiPlanned = "-";
                     PlanNotice = "Supplier wise mode: create the batch, then add each lot in the Live view after the batch is created.";
-                    Checks.Add(new BatchCheck { Passed = true, Title = "Target", Detail = $"{tubsNeeded:N0} tub loads" });
-                    CanCreate = true;
+                    Checks.Add(new BatchCheck { Passed = tw > 0, Title = "Target weight entered", Detail = tw > 0 ? $"{tw:N0} kg" : "Enter the target weight (kg)" });
+                    CanCreate = tw > 0;
+                    CreateBlockedReason = tw > 0 ? null : "Enter the target weight (kg).";
                     return;
                 }
 
-                var c = UsableSlices(single, SingleSupplier, np);
-                double totalAvailKg = c.Sum(x => x.AvailableKg);
-                int rem = tubsNeeded;
-                var lots = new List<FusionPlanLot>();
-                foreach (var x in c)
+                var r = FusionBatchPlanner.Plan(_data, BuildRequest(tw, ta, np, th, lp));
+                foreach (var l in r.Lots) PlanLots.Add(l);
+                ShowKpis(r.Nuts, r.Loads, th);
+                KpiPlanned = $"{r.PlannedKg:N0} kg";
+
+                if (IsManualAlloc)
                 {
-                    int pt = Math.Min((int)Math.Floor(x.AvailNuts / np), rem);
-                    if (pt <= 0) continue;
-                    lots.Add(new FusionPlanLot
+                    for (int i = 0; i < ManualRows.Count && i < r.Rows.Count; i++)
                     {
-                        LotNo = $"LOT-{lots.Count + 1}",
-                        SupplierName = x.Supplier,
-                        GrnNo = x.GrnNo,
-                        BayId = x.Bay,
-                        BestBefore = x.BestBefore,
-                        DaysLeft = x.DaysLeft,
-                        Tubs = pt,
-                        Nuts = pt * np,
-                        WeightKg = pt * np * x.Apw,
-                    });
-                    rem -= pt;
-                    if (rem <= 0) break;
-                }
-                if (LotMode.StartsWith("Auto FEFO, first", StringComparison.Ordinal) && lots.Count > 1)
-                    lots.RemoveRange(1, lots.Count - 1);
-
-                var sps = lots.Select(l => l.SupplierName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                bool one = sps.Count == 1, two = sps.Count == 2;
-                foreach (var l in lots)
-                {
-                    int k = sps.FindIndex(s => string.Equals(s, l.SupplierName, StringComparison.OrdinalIgnoreCase));
-                    l.Colour = virt ? "Virtual" : one ? "Mixed" : two ? (k == 1 ? "Blue" : "Orange") : "-";
-                }
-                var poolOf = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                var shareOf = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-                int totalTubs = lots.Sum(l => l.Tubs);
-                foreach (var s in sps)
-                {
-                    int t = lots.Where(l => string.Equals(l.SupplierName, s, StringComparison.OrdinalIgnoreCase)).Sum(l => l.Tubs);
-                    int k = sps.FindIndex(x => string.Equals(x, s, StringComparison.OrdinalIgnoreCase));
-                    int pool = virt ? (_asg.TryGetValue(s, out var al) ? al.Count : 0)
-                        : one ? po + pb : two ? (k == 1 ? pb : po) : 0;
-                    poolOf[s] = pool;
-                    shareOf[s] = totalTubs > 0 ? (double)t / totalTubs : 0;
-                }
-                foreach (var l in lots)
-                {
-                    l.TubsInPool = poolOf[l.SupplierName];
-                    l.CyclesPerTub = poolOf[l.SupplierName] > 0
-                        ? (double)lots.Where(x => string.Equals(x.SupplierName, l.SupplierName, StringComparison.OrdinalIgnoreCase)).Sum(x => x.Tubs) / poolOf[l.SupplierName] : 0;
+                        var row = ManualRows[i];
+                        var res = r.Rows[i];
+                        row.AvailableText = string.IsNullOrEmpty(res.Supplier) ? string.Empty : $"{res.AvailableKg:N0} kg";
+                        row.LoadsText = res.Loads > 0 ? $"{res.Loads:N0} loads · {res.PlannedKg:N0} kg" : string.Empty;
+                        row.ErrorText = res.Error;
+                    }
+                    double remaining = tw - r.EnteredKg;
+                    ManualSummary = tw <= 0 ? "Enter the target weight first"
+                        : $"Allocated {r.EnteredKg:N0} of {tw:N0} kg · "
+                          + (Math.Abs(remaining) <= 0.5 ? "matches target" : remaining > 0 ? $"{remaining:N0} kg remaining" : $"{-remaining:N0} kg over");
                 }
 
-                double mx = double.MaxValue;
-                foreach (var s in sps)
-                {
-                    if (poolOf[s] > 0 && shareOf[s] > 0 && tpm > 0)
-                        mx = Math.Min(mx, poolOf[s] / (tpm * shareOf[s]));
-                }
+                int freeAv = r.FreeTubs;
+                var notes = new List<string>();
+                if (freeAv < _data.Tubs.Count) notes.Add($"Free tubs: {freeAv} of {_data.Tubs.Count}");
+                if (!string.IsNullOrEmpty(_assignNote)) notes.Add(_assignNote);
+                PlanNotice = string.Join(" · ", notes);
 
-                foreach (var l in lots) PlanLots.Add(l);
-                KpiPlanned = $"{lots.Sum(l => l.WeightKg):N0} kg";
-
-                // Tub assignment cards.
-                int freeAv = _tubs.Count(Eligible);
-                var assignInfo = new List<string>();
-                if (freeAv < _tubs.Count) assignInfo.Add($"Free tubs: {freeAv} of {_tubs.Count}");
-                if (!string.IsNullOrEmpty(_assignNote)) assignInfo.Add(_assignNote);
-                foreach (var s in sps)
+                bool virt = IsVirtual;
+                foreach (var s in r.Suppliers)
                 {
-                    var lot = lots.First(l => string.Equals(l.SupplierName, s, StringComparison.OrdinalIgnoreCase));
-                    var g = new AssignGroup { Supplier = s, Colour = lot.Colour };
+                    var g = new AssignGroup { Supplier = s, Colour = r.ColourBySupplier[s] };
+                    int pool = r.PoolBySupplier[s];
                     if (!virt)
                     {
-                        g.Summary = lot.Colour == "Mixed" ? $"Colour based: all available tubs · {poolOf[s]} tubs available"
-                            : $"Colour based: {lot.Colour} tubs · {poolOf[s]} tubs available";
+                        g.Summary = g.Colour == "Mixed"
+                            ? $"Colour based: all available tubs · {pool} tubs available"
+                            : $"Colour based: {g.Colour} tubs · {pool} tubs available";
                     }
                     else
                     {
                         if (!_asg.TryGetValue(s, out var al)) { al = new List<string>(); _asg[s] = al; }
-                        int rec = one ? freeAv : Math.Max(2, (int)Math.Round(shareOf[s] * freeAv));
+                        int rec = r.Suppliers.Count == 1 ? freeAv : Math.Max(2, (int)Math.Round(r.ShareBySupplier[s] * freeAv));
                         g.Summary = $"Assigned {al.Count} · recommended {rec}";
                         g.AssignedDisplay = al.Count == 0 ? "No tubs yet" : string.Join(", ", al.Select(e =>
                         {
-                            var t = _tubs.FirstOrDefault(x => x.Epc == e);
+                            var t = _data.Tubs.FirstOrDefault(x => x.Epc == e);
                             return t != null ? t.TubId : e;
                         }));
                     }
                     AssignGroups.Add(g);
                 }
-                if (assignInfo.Count > 0) PlanNotice = string.Join(" · ", assignInfo);
 
-                int nr = _tubs.Count(t => Eligible(t) && t.UsedCycles >= 1600);
-                double planned = lots.Sum(l => l.WeightKg);
-                Checks.Add(new BatchCheck { Passed = totalTubs >= tubsNeeded, Title = "Stock covers the target", Detail = $"Planned {totalTubs * np:N0} of {count:N0} nuts" });
-                Checks.Add(new BatchCheck { Passed = sps.Count <= 2 || virt, Title = "Supplier limit", Detail = virt ? "Virtual assignment allows any number of suppliers" : $"{sps.Count} supplier(s); orange and blue cover only 2" });
-                Checks.Add(new BatchCheck { Passed = sps.Count > 0 && sps.All(s => poolOf[s] > 0), Title = "Every supplier has tubs", Detail = virt ? "Scan or auto-assign tubs for each supplier" : "Colour pools have available tubs" });
-                Checks.Add(new BatchCheck { Passed = tubsNeeded <= 0 || (mx != double.MaxValue && mx >= lp), Title = "Each supplier's tubs can keep up with the line", Detail = $"Max tub loop {(mx == double.MaxValue ? "-" : mx.ToString("F1"))} min; your loop time {lp} min" });
-                Checks.Add(new BatchCheck { Passed = nr == 0, Title = "Tub life", Detail = $"Tubs near or past replacement in this pool: {nr}" });
-                Checks.Add(new BatchCheck { Passed = tw > 0 && Math.Abs(planned - tw) / tw <= 0.03, Title = "Planned weight within 3% of target", Detail = $"{planned:N0} kg vs {tw:N0} kg" });
-                Checks.Add(new BatchCheck
-                {
-                    Passed = tw <= 0 || totalAvailKg >= tw,
-                    Title = "Target weight within available stock",
-                    Detail = $"Available {totalAvailKg:N0} kg vs target {tw:N0} kg"
-                });
-
-                CanCreate = lots.Count > 0 && sps.All(s => poolOf[s] > 0) && (tw <= 0 || totalAvailKg >= tw);
+                foreach (var c in r.Checks)
+                    Checks.Add(new BatchCheck { Passed = c.Passed, Blocking = c.Blocking, Title = c.Title, Detail = c.Detail });
+                CanCreate = r.CanCreate;
+                CreateBlockedReason = string.IsNullOrEmpty(r.BlockedReason) ? null : r.BlockedReason;
             }
             catch
             {
                 CanCreate = false;
+                CreateBlockedReason = "Could not plan the batch. Check the inputs.";
             }
         }
 
         private FusionTub? FindTub(string val)
         {
             string q = val.Trim().ToLowerInvariant().TrimStart('0');
-            return _tubs.FirstOrDefault(t =>
+            return _data.Tubs.FirstOrDefault(t =>
                 string.Equals(t.Epc?.TrimStart('0'), q, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(t.TubId, val.Trim(), StringComparison.OrdinalIgnoreCase));
         }
@@ -381,7 +355,7 @@ namespace ProWeighSuitePlatforms.ViewModels
             var t = FindTub(val);
             if (t == null) { _assignNote = $"Tub {val} not found in the tub master."; Replan(); return; }
             if (t.IsBlocked) { _assignNote = $"{t.TubId} is blocked."; Replan(); return; }
-            if (t.UsedCycles >= 2000) { _assignNote = $"{t.TubId} has reached its cycle limit and needs replacement."; Replan(); return; }
+            if (t.UsedCycles >= _data.ReplaceAtCycles) { _assignNote = $"{t.TubId} has reached its cycle limit and needs replacement."; Replan(); return; }
             var other = _asg.FirstOrDefault(kv => kv.Value.Contains(t.Epc));
             if (!string.IsNullOrEmpty(other.Key) && !string.Equals(other.Key, g.Supplier, StringComparison.OrdinalIgnoreCase))
             { _assignNote = $"{t.TubId} is already assigned to {other.Key}."; Replan(); return; }
@@ -394,9 +368,9 @@ namespace ProWeighSuitePlatforms.ViewModels
         private void AutoAssign(AssignGroup g)
         {
             var used = _asg.Values.SelectMany(x => x).ToHashSet();
-            var free = _tubs.Where(t => Eligible(t) && !used.Contains(t.Epc)).OrderBy(t => t.UsedCycles).ToList();
+            var free = _data.Tubs.Where(t => Eligible(t) && !used.Contains(t.Epc)).OrderBy(t => t.UsedCycles).ToList();
             if (!_asg.TryGetValue(g.Supplier, out var list)) { list = new List<string>(); _asg[g.Supplier] = list; }
-            int freeAv = _tubs.Count(Eligible);
+            int freeAv = _data.Tubs.Count(Eligible);
             int need = Math.Max(0, Math.Max(2, (int)Math.Round(freeAv * 0.5)) - list.Count);
             if (free.Count == 0) { _assignNote = "No free tub to assign."; Replan(); return; }
             foreach (var t in free.Take(need)) list.Add(t.Epc);
@@ -410,17 +384,17 @@ namespace ProWeighSuitePlatforms.ViewModels
             {
                 await new FusionDatabaseInit(AppConfigurationManager.GetDatabasePath()).EnsureCreatedAsync();
                 var repo = new FusionRepository(AppConfigurationManager.GetDatabasePath());
-                _expiredBelowDays = (await repo.GetConditionThresholdsAsync()).ExpiredBelowDays;
-                _suppliers = await repo.GetSuppliersAsync();
-                _inward = await repo.GetInwardAsync(2000);
-                _tubs = await repo.GetTubsAsync();
+                var (data, suppliers) = await ReadPlanDataAsync(repo);
+                _data = data;
+                _suppliers = suppliers;
+                _loaded = true;
 
                 var active = _suppliers.Where(s => s.IsActive).Select(s => s.Name).ToList();
-                SupplierNames.Clear();
-                foreach (var n in active) SupplierNames.Add(n);
-                if (string.IsNullOrEmpty(SingleSupplier) && active.Count > 0)
-                    SingleSupplier = active[0];
-
+                if (!SupplierNames.SequenceEqual(active))
+                {
+                    SupplierNames.Clear();
+                    foreach (var n in active) SupplierNames.Add(n);
+                }
                 var batches = await repo.GetBatchesAsync();
                 Batches.Clear();
                 foreach (var b in batches) Batches.Add(b);
@@ -434,6 +408,26 @@ namespace ProWeighSuitePlatforms.ViewModels
             {
                 StatusText = $"Load failed: {ex.Message}";
             }
+        }
+
+        private static async Task<(FusionPlanData Data, List<FusionSupplier> Suppliers)> ReadPlanDataAsync(FusionRepository repo)
+        {
+            var suppliers = await repo.GetSuppliersAsync();
+            var thresholds = await repo.GetConditionThresholdsAsync();
+            var replace = await repo.GetTubReplacementSettingsAsync();
+            var data = new FusionPlanData
+            {
+                ActiveSuppliers = suppliers.Where(s => s.IsActive).Select(s => s.Name).ToList(),
+                Inward = await repo.GetInwardAsync(2000),
+                Tubs = await repo.GetTubsAsync(),
+                Reserved = await repo.GetReservedByGrnAsync(),
+                ExpiredBelowDays = thresholds.ExpiredBelowDays,
+                NearExpiryDays = thresholds.NearExpiryDays,
+                ReplaceAtCycles = replace.ReplaceAtCycles,
+                WarnCycles = (int)Math.Round(replace.ReplaceAtCycles * replace.WarnPercent / 100.0),
+                Today = DateTime.Today,
+            };
+            return (data, suppliers);
         }
 
         private async Task RefreshBatchNoAsync()
@@ -465,54 +459,60 @@ namespace ProWeighSuitePlatforms.ViewModels
             if (string.IsNullOrWhiteSpace(BatchNo)) return;
             try
             {
-                double.TryParse(TargetWeight, out var tw);
-                double.TryParse(TargetApw, out var ta);
-
-                // Hard guard: never allow a batch whose target weight exceeds the stock
-                // actually available across the usable inward GRNs (Bal kg).
-                if (!IsManual && tw > 0)
-                {
-                    int np = NumInt(NutsPerTub, 50);
-                    var usable = UsableSlices(IsSingle, SingleSupplier, np);
-                    double totalAvailKg = usable.Sum(x => x.AvailableKg);
-                    if (totalAvailKg < tw)
-                    {
-                        throw new InvalidOperationException(
-                            $"Cannot create batch: target {tw:N0} kg exceeds available stock {totalAvailKg:N0} kg across the selected GRN(s). " +
-                            "Reduce the target weight or receive more stock first.");
-                    }
-                }
+                double tw = Num(TargetWeight, 0);
+                double ta = Num(TargetApw, 0.5);
+                int np = NumInt(NutsPerTub, 50);
+                double th = Num(TargetHours, 16);
+                double lp = Num(LoopMin, 10);
+                if (tw <= 0) throw new InvalidOperationException("Enter the target weight (kg) before creating the batch.");
 
                 var repo = new FusionRepository(AppConfigurationManager.GetDatabasePath());
+                // Re-read stock and tubs so the rules run on current balances, not the screen snapshot.
+                var (fresh, _) = await ReadPlanDataAsync(repo);
+                List<FusionPlanLot> lots = new();
+                if (!IsLotManual)
+                {
+                    var plan = FusionBatchPlanner.Plan(fresh, BuildRequest(tw, ta, np, th, lp));
+                    if (!plan.CanCreate)
+                        throw new InvalidOperationException($"Cannot create batch: {plan.BlockedReason}");
+                    if (!SameAllocation(plan.Lots, PlanLots))
+                        throw new InvalidOperationException("Stock or tub availability changed since the plan was shown. Review the plan and create again.");
+                    lots = plan.Lots;
+                }
+
                 var batch = new FusionBatch
                 {
                     BatchNo = BatchNo.Trim(),
                     TargetKg = tw,
                     BatchDate = (_batchDate ?? DateTime.Today).ToString("yyyy-MM-dd"),
-                    SupplierMode = IsSingle ? "single" : "auto",
-                    SupplierName = IsSingle ? SingleSupplier : string.Empty,
+                    SupplierMode = IsManualAlloc ? "manual" : "auto",
+                    SupplierName = string.Empty,
                     TubMode = IsVirtual ? "virtual" : "colour",
-                    LotMode = IsManual ? "manual" : (LotMode.StartsWith("Auto FEFO, first", StringComparison.Ordinal) ? "first" : "all"),
+                    LotMode = IsLotManual ? "manual" : FirstLotOnly ? "first" : "all",
                     TargetApwKg = ta,
-                    NutsPerTub = NumInt(NutsPerTub, 50),
-                    TargetHours = Num(TargetHours, 16),
-                    TubLoopMin = Num(LoopMin, 10),
+                    NutsPerTub = np,
+                    TargetHours = th,
+                    TubLoopMin = lp,
                 };
-                var lots = PlanLots.Select(l => { l.BatchNo = batch.BatchNo; return l; }).ToList();
-                batch.TargetTubs = lots.Sum(l => l.Tubs);
-                batch.TargetNuts = lots.Sum(l => l.Nuts);
+                foreach (var l in lots) l.BatchNo = batch.BatchNo;
+                batch.TargetTubs = IsLotManual ? TargetTubsFor(tw, ta, np) : lots.Sum(l => l.Tubs);
+                batch.TargetNuts = IsLotManual ? 0 : lots.Sum(l => l.Nuts);
                 await repo.CreateBatchFullAsync(batch);
                 await repo.SavePlanLotsAsync(batch.BatchNo, lots);
                 await repo.AddBatchEventAsync(batch.BatchNo, "Batch Created");
                 foreach (var l in lots)
                     await repo.AddBatchEventAsync(batch.BatchNo, "Lot Created");
                 await repo.AddBatchEventAsync(batch.BatchNo, "Running");
-                int assigned = await AssignTubsToBatchAsync(repo, batch.BatchNo, lots);
+                int assigned = await AssignTubsToBatchAsync(repo, batch.BatchNo, lots, fresh.Tubs, fresh.ReplaceAtCycles);
+                string allocation = IsManualAlloc
+                    ? $"; requested {string.Join(", ", ManualRows.Select(x => $"{x.Supplier} {ParseKg(x.WeightText):0.###} kg"))}"
+                      + $"; planned {string.Join(", ", lots.GroupBy(l => l.SupplierName).Select(g => $"{g.Key} {g.Sum(l => l.WeightKg):0.###} kg"))}"
+                    : string.Empty;
                 await _audit.LogFusionEventAsync(_username, "Fusion_Batch_Created",
                     "FusionBatch", batch.BatchNo,
                     $"Batch {batch.BatchNo} created: target {batch.TargetKg:0.###} kg, {lots.Count} lot(s), " +
                     $"{batch.TargetTubs} target tub(s), {assigned} tub(s) assigned; supplier mode {batch.SupplierMode}, " +
-                    $"tub mode {batch.TubMode}, lot mode {batch.LotMode}.");
+                    $"tub mode {batch.TubMode}, lot mode {batch.LotMode}{allocation}.");
                 // Create-and-start needs a live scale: auto-connect when not already reading.
                 bool scaleReady = await ScaleConnectionService.EnsureConnectedAsync();
                 StatusText = scaleReady
@@ -520,6 +520,11 @@ namespace ProWeighSuitePlatforms.ViewModels
                     : $"Created batch {batch.BatchNo} with {lots.Count} lot(s). Scale not connected.";
                 _asg.Clear();
                 _assignNote = string.Empty;
+                if (IsManualAlloc)
+                {
+                    ManualRows.Clear();
+                    ManualRows.Add(NewManualRow());
+                }
                 await LoadAsync();
                 // Create-and-start: switch to the live view with the new batch selected.
                 FusionNavigation.RequestShowModule("LiveView", batch.BatchNo);
@@ -531,16 +536,29 @@ namespace ProWeighSuitePlatforms.ViewModels
             }
         }
 
-        // Hold tubs for the running batch (persisted assigned_to; Eligible() excludes them elsewhere).
-        private async Task<int> AssignTubsToBatchAsync(FusionRepository repo, string batchNo, List<FusionPlanLot> lots)
+        private static bool SameAllocation(IReadOnlyList<FusionPlanLot> a, IReadOnlyList<FusionPlanLot> b)
+        {
+            if (a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+            {
+                if (!string.Equals(a[i].SupplierName, b[i].SupplierName, StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(a[i].GrnNo, b[i].GrnNo, StringComparison.OrdinalIgnoreCase)
+                    || a[i].Tubs != b[i].Tubs)
+                    return false;
+            }
+            return true;
+        }
+
+        // Hold tubs for the running batch (persisted assigned_to; eligibility excludes them elsewhere).
+        private async Task<int> AssignTubsToBatchAsync(FusionRepository repo, string batchNo, List<FusionPlanLot> lots, IReadOnlyList<FusionTub> tubs, int replaceAt)
         {
             var toAssign = new List<string>();
             if (IsVirtual)
             {
                 foreach (var epc in _asg.Values.SelectMany(x => x))
                 {
-                    var t = _tubs.FirstOrDefault(x => string.Equals(x.Epc, epc, StringComparison.OrdinalIgnoreCase));
-                    if (t != null && Eligible(t)) toAssign.Add(t.TubId);
+                    var t = tubs.FirstOrDefault(x => string.Equals(x.Epc, epc, StringComparison.OrdinalIgnoreCase));
+                    if (t != null && FusionBatchPlanner.IsEligible(t, replaceAt)) toAssign.Add(t.TubId);
                 }
             }
             else
@@ -550,8 +568,8 @@ namespace ProWeighSuitePlatforms.ViewModels
                 {
                     var colour = lots.First(l => string.Equals(l.SupplierName, s, StringComparison.OrdinalIgnoreCase)).Colour;
                     int planned = lots.Where(l => string.Equals(l.SupplierName, s, StringComparison.OrdinalIgnoreCase)).Sum(l => l.Tubs);
-                    var pool = _tubs
-                        .Where(t => Eligible(t) && !used.Contains(t.TubId)
+                    var pool = tubs
+                        .Where(t => FusionBatchPlanner.IsEligible(t, replaceAt) && !used.Contains(t.TubId)
                             && (string.Equals(colour, "Mixed", StringComparison.OrdinalIgnoreCase)
                                 || string.Equals(t.Colour, colour, StringComparison.OrdinalIgnoreCase)))
                         .OrderBy(t => t.UsedCycles)

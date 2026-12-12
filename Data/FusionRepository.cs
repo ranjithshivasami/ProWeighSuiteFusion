@@ -507,6 +507,27 @@ namespace ProWeighSuitePlatforms.Data
             return list;
         }
 
+        public async Task<Dictionary<string, (double Kg, double Nuts)>> GetReservedByGrnAsync()
+        {
+            await using var conn = await OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+            SELECT l.grn_no,
+                   COALESCE(SUM(MAX(l.weight_kg - l.done_kg, 0)), 0),
+                   COALESCE(SUM(MAX(l.nuts - l.done_nuts, 0)), 0)
+            FROM fusion_plan_lots l
+            JOIN fusion_batches b ON b.batch_no = l.batch_no
+            WHERE b.status IN ('Open', 'running', 'paused')
+              AND l.is_completed = 0
+              AND l.grn_no <> ''
+            GROUP BY l.grn_no;";
+            var map = new Dictionary<string, (double Kg, double Nuts)>(StringComparer.OrdinalIgnoreCase);
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                map[reader.GetString(0)] = (reader.GetDouble(1), reader.GetDouble(2));
+            return map;
+        }
+
         public async Task InsertPlanLotAsync(FusionPlanLot l)
         {
             await using var conn = await OpenAsync();
