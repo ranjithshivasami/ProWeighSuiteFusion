@@ -8,6 +8,7 @@
 // defaults only); no sample suppliers, tubs or inward rows are seeded.
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
@@ -65,6 +66,18 @@ namespace ProWeighSuitePlatforms.Data
                 status TEXT NOT NULL DEFAULT 'Open',
                 created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
             );
+            CREATE TABLE IF NOT EXISTS fusion_tub_assignments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tub_id TEXT NOT NULL REFERENCES fusion_tubs(tub_id) ON DELETE CASCADE,
+                batch_no TEXT NOT NULL REFERENCES fusion_batches(batch_no) ON DELETE CASCADE,
+                supplier_name TEXT NOT NULL DEFAULT '',
+                supplier_id INTEGER NOT NULL DEFAULT 0,
+                lot_no TEXT NOT NULL DEFAULT '',
+                assigned_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                assigned_by TEXT NOT NULL DEFAULT '',
+                released_at TEXT NOT NULL DEFAULT '',
+                release_reason TEXT NOT NULL DEFAULT ''
+            );
             CREATE TABLE IF NOT EXISTS fusion_batch_lots (
                 lot_no TEXT PRIMARY KEY,
                 batch_no TEXT NOT NULL REFERENCES fusion_batches(batch_no) ON DELETE CASCADE,
@@ -118,7 +131,13 @@ namespace ProWeighSuitePlatforms.Data
             CREATE INDEX IF NOT EXISTS idx_fusion_events_tub ON fusion_tub_events(tub_id);
             CREATE INDEX IF NOT EXISTS idx_fusion_lots_batch ON fusion_batch_lots(batch_no);
             CREATE INDEX IF NOT EXISTS idx_fusion_inward_supplier ON fusion_inward(supplier_id);
-            CREATE INDEX IF NOT EXISTS idx_fusion_bay_inventory_bay ON fusion_bay_inventory(bay_id);";
+            CREATE INDEX IF NOT EXISTS idx_fusion_bay_inventory_bay ON fusion_bay_inventory(bay_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_fusion_tub_assignments_active
+                ON fusion_tub_assignments(tub_id) WHERE released_at = '';
+            CREATE INDEX IF NOT EXISTS idx_fusion_tub_assignments_batch
+                ON fusion_tub_assignments(batch_no);
+            CREATE INDEX IF NOT EXISTS idx_fusion_tub_assignments_supplier
+                ON fusion_tub_assignments(batch_no, supplier_name);";
             await cmd.ExecuteNonQueryAsync();
         }
 
@@ -311,6 +330,12 @@ namespace ProWeighSuitePlatforms.Data
             var runTubs = await GetColumnsAsync(conn, "fusion_tubs");
             await AddColumnAsync(conn, "fusion_tubs", runTubs, "assigned_to", "assigned_to TEXT NOT NULL DEFAULT ''");
 
+            // Backfill the new supplier-aware assignment rows from legacy batch-only
+            // assignments. Colour batches can be inferred; virtual batches cannot
+            // (that is the ambiguity this table fixes), so their supplier is left
+            // blank and the operator must assign it explicitly.
+            await BackfillTubAssignmentsAsync(conn);
+
             // Mirror fusion_suppliers into the shared suppliers table and backfill
             // supplier_id on inward/transactions (shared integer PK, per
             // FUSION-PLAN). Idempotent: only fills rows where supplier_id is 0.
@@ -326,6 +351,89 @@ namespace ProWeighSuitePlatforms.Data
             }
 
             await SeedAsync(conn);
+        }
+
+        /// <summary>
+        /// Creates one active supplier assignment per tub that was assigned under the
+        /// legacy batch-only model. Colour batches can be inferred from their lots;
+        /// virtual batches cannot, so their supplier is intentionally left blank and
+        /// must be completed by the operator before the tub is weighed again.
+        /// </summary>
+        private static async Task BackfillTubAssignmentsAsync(SqliteConnection conn)
+        {
+            try
+            {
+                using (var check = conn.CreateCommand())
+                {
+                    check.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='fusion_tub_assignments'";
+                    if (Convert.ToInt32(await check.ExecuteScalarAsync() ?? 0) == 0) return;
+                }
+
+                var legacy = new List<(string TubId, string BatchNo, string Colour, string TubMode)>();
+                using (var q = conn.CreateCommand())
+                {
+                    q.CommandText = @"
+                    SELECT t.tub_id, t.assigned_to, COALESCE(t.colour,''), COALESCE(b.tub_mode,'colour')
+                    FROM fusion_tubs t
+                    JOIN fusion_batches b ON b.batch_no = t.assigned_to
+                    WHERE TRIM(t.assigned_to) <> ''
+                      AND NOT EXISTS (
+                          SELECT 1 FROM fusion_tub_assignments a
+                          WHERE a.tub_id = t.tub_id AND a.released_at = '')";
+                    await using var r = await q.ExecuteReaderAsync();
+                    while (await r.ReadAsync())
+                        legacy.Add((r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3)));
+                }
+
+                foreach (var row in legacy)
+                {
+                    string supplier = string.Empty;
+                    if (!string.Equals(row.TubMode, "virtual", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var lots = new List<(string Supplier, string Colour)>();
+                        using (var lotCmd = conn.CreateCommand())
+                        {
+                            lotCmd.CommandText = "SELECT supplier_name, colour FROM fusion_plan_lots WHERE batch_no=$b";
+                            lotCmd.Parameters.AddWithValue("$b", row.BatchNo);
+                            await using var lr = await lotCmd.ExecuteReaderAsync();
+                            while (await lr.ReadAsync())
+                            {
+                                string s = lr.IsDBNull(0) ? string.Empty : lr.GetString(0);
+                                string c = lr.IsDBNull(1) ? string.Empty : lr.GetString(1);
+                                if (!lots.Any(x => string.Equals(x.Supplier, s, StringComparison.OrdinalIgnoreCase)
+                                                && string.Equals(x.Colour, c, StringComparison.OrdinalIgnoreCase)))
+                                    lots.Add((s, c));
+                            }
+                        }
+
+                        var suppliers = lots.Select(l => l.Supplier)
+                            .Where(s => !string.IsNullOrWhiteSpace(s))
+                            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                        if (suppliers.Count == 1)
+                            supplier = suppliers[0];
+                        else if (suppliers.Count == 2)
+                        {
+                            var match = lots.FirstOrDefault(l => string.Equals(l.Colour, row.Colour, StringComparison.OrdinalIgnoreCase));
+                            if (!string.IsNullOrWhiteSpace(match.Supplier))
+                                supplier = match.Supplier;
+                        }
+                    }
+
+                    using var ins = conn.CreateCommand();
+                    ins.CommandText = @"
+                    INSERT INTO fusion_tub_assignments
+                        (tub_id, batch_no, supplier_name, supplier_id, lot_no, assigned_at, assigned_by)
+                    VALUES ($t, $b, $s, 0, '', datetime('now','localtime'), 'migration');";
+                    ins.Parameters.AddWithValue("$t", row.TubId);
+                    ins.Parameters.AddWithValue("$b", row.BatchNo);
+                    ins.Parameters.AddWithValue("$s", supplier);
+                    await ins.ExecuteNonQueryAsync();
+                }
+            }
+            catch
+            {
+                // Best-effort migration; the app-level assignment check remains authoritative.
+            }
         }
 
         private static async Task SeedAsync(SqliteConnection conn)

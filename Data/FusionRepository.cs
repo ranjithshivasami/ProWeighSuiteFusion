@@ -46,7 +46,15 @@ namespace ProWeighSuitePlatforms.Data
         {
             await using var conn = await OpenAsync();
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT tub_id, capacity_kg, status, bay_id, epc, colour, used_cycles, is_blocked, ageing_date, assigned_to FROM fusion_tubs ORDER BY tub_id";
+            cmd.CommandText = @"
+            SELECT t.tub_id, t.capacity_kg, t.status, t.bay_id, t.epc, t.colour,
+                   t.used_cycles, t.is_blocked, t.ageing_date, t.assigned_to,
+                   COALESCE(a.supplier_name,'') AS assigned_supplier,
+                   COALESCE(a.lot_no,'') AS assigned_lot
+            FROM fusion_tubs t
+            LEFT JOIN fusion_tub_assignments a
+                   ON a.tub_id = t.tub_id AND a.released_at = ''
+            ORDER BY t.tub_id";
             var list = new List<FusionTub>();
             await using var reader = await cmd.ExecuteReaderAsync();
             while (await reader.ReadAsync())
@@ -65,6 +73,8 @@ namespace ProWeighSuitePlatforms.Data
                     IsBlocked = !reader.IsDBNull(blkOrd) && reader.GetInt32(blkOrd) != 0,
                     AgeingDate = GetString(reader, "ageing_date"),
                     AssignedTo = GetString(reader, "assigned_to"),
+                    AssignedSupplier = GetString(reader, "assigned_supplier"),
+                    AssignedLot = GetString(reader, "assigned_lot"),
                 });
             }
             return list;
@@ -807,42 +817,363 @@ namespace ProWeighSuitePlatforms.Data
             }
         }
 
-        public async Task SetTubsAssignedAsync(IEnumerable<string> tubIds, string batchNo)
+        /// <summary>
+        /// Assigns each tub to one supplier for a batch. Enforces the core invariant:
+        /// a tub can have only one active supplier assignment. Releasing a tub must
+        /// happen first before it can be assigned to a different supplier.
+        /// </summary>
+        public async Task AssignTubsToBatchAsync(
+            string batchNo,
+            IReadOnlyList<FusionTubAssignmentRequest> groups,
+            string assignedBy = "")
         {
-            var ids = tubIds?.Where(t => !string.IsNullOrWhiteSpace(t)).Distinct().ToList() ?? new List<string>();
-            if (ids.Count == 0) return;
+            if (string.IsNullOrWhiteSpace(batchNo))
+                throw new ArgumentException("Batch number is required.", nameof(batchNo));
+
+            var assignments = new List<(string TubId, string Supplier, string Lot)>();
+            foreach (var group in groups ?? Array.Empty<FusionTubAssignmentRequest>())
+            {
+                string supplier = (group.SupplierName ?? string.Empty).Trim();
+                if (supplier.Length == 0) continue;
+                foreach (var id in group.TubIds ?? new List<string>())
+                {
+                    string tubId = (id ?? string.Empty).Trim();
+                    if (tubId.Length == 0) continue;
+                    assignments.Add((tubId, supplier, (group.LotNo ?? string.Empty).Trim()));
+                }
+            }
+            if (assignments.Count == 0) return;
+
+            var duplicate = assignments
+                .GroupBy(a => a.TubId, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault(g => g.Count() > 1);
+            if (duplicate != null)
+                throw new InvalidOperationException($"Tub {duplicate.Key} is listed under more than one supplier.");
+
             await using var conn = await OpenAsync();
-            using var cmd = conn.CreateCommand();
-            var names = ids.Select((_, i) => "$t" + i).ToList();
-            cmd.CommandText = $"UPDATE fusion_tubs SET assigned_to=$b WHERE tub_id IN ({string.Join(",", names)})";
-            cmd.Parameters.AddWithValue("$b", batchNo ?? string.Empty);
-            for (int i = 0; i < ids.Count; i++)
-                cmd.Parameters.AddWithValue(names[i], ids[i]);
-            await cmd.ExecuteNonQueryAsync();
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
+            try
+            {
+                foreach (var assignment in assignments)
+                {
+                    string currentBatch = string.Empty;
+                    int active = 0;
+                    bool found = false;
+
+                    using (var check = conn.CreateCommand())
+                    {
+                        check.Transaction = tx;
+                        check.CommandText = @"
+                        SELECT t.assigned_to,
+                               (SELECT COUNT(*) FROM fusion_tub_assignments a
+                                WHERE a.tub_id = t.tub_id AND a.released_at = '') AS active_count
+                        FROM fusion_tubs t
+                        WHERE t.tub_id = $t
+                        LIMIT 1;";
+                        check.Parameters.AddWithValue("$t", assignment.TubId);
+                        await using var r = await check.ExecuteReaderAsync();
+                        if (await r.ReadAsync())
+                        {
+                            found = true;
+                            currentBatch = r.IsDBNull(0) ? string.Empty : r.GetString(0);
+                            active = r.IsDBNull(1) ? 0 : r.GetInt32(1);
+                        }
+                    }
+
+                    if (!found)
+                        throw new InvalidOperationException($"Tub {assignment.TubId} was not found in the tub master.");
+                    if (active > 0)
+                        throw new InvalidOperationException($"Tub {assignment.TubId} already has an active supplier assignment.");
+                    if (!string.IsNullOrWhiteSpace(currentBatch)
+                        && !string.Equals(currentBatch, batchNo, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException($"Tub {assignment.TubId} is already assigned to batch {currentBatch}.");
+
+                    using (var ins = conn.CreateCommand())
+                    {
+                        ins.Transaction = tx;
+                        ins.CommandText = @"
+                        INSERT INTO fusion_tub_assignments
+                            (tub_id, batch_no, supplier_name, supplier_id, lot_no, assigned_at, assigned_by)
+                        VALUES ($t, $b, $s, 0, $l, datetime('now','localtime'), $by);";
+                        ins.Parameters.AddWithValue("$t", assignment.TubId);
+                        ins.Parameters.AddWithValue("$b", batchNo);
+                        ins.Parameters.AddWithValue("$s", assignment.Supplier);
+                        ins.Parameters.AddWithValue("$l", assignment.Lot);
+                        ins.Parameters.AddWithValue("$by", assignedBy ?? string.Empty);
+                        await ins.ExecuteNonQueryAsync();
+                    }
+
+                    using (var ev = conn.CreateCommand())
+                    {
+                        ev.Transaction = tx;
+                        ev.CommandText = @"
+                        INSERT INTO fusion_tub_events (tub_id, event_type, weight_kg, created_at)
+                        VALUES ($t, 'ASSIGNED', 0, datetime('now','localtime'));";
+                        ev.Parameters.AddWithValue("$t", assignment.TubId);
+                        await ev.ExecuteNonQueryAsync();
+                    }
+                }
+
+                using (var upd = conn.CreateCommand())
+                {
+                    upd.Transaction = tx;
+                    var names = assignments.Select((_, i) => "$t" + i).ToList();
+                    upd.CommandText = $"UPDATE fusion_tubs SET assigned_to=$b WHERE tub_id IN ({string.Join(",", names)})";
+                    upd.Parameters.AddWithValue("$b", batchNo);
+                    for (int i = 0; i < assignments.Count; i++)
+                        upd.Parameters.AddWithValue(names[i], assignments[i].TubId);
+                    await upd.ExecuteNonQueryAsync();
+                }
+
+                await tx.CommitAsync();
+            }
+            catch
+            {
+                await tx.RollbackAsync();
+                throw;
+            }
         }
 
-        public async Task ClearBatchAssignmentsAsync(string batchNo)
+        public async Task<List<FusionTubAssignment>> GetActiveTubAssignmentsAsync(string? batchNo = null)
         {
             await using var conn = await OpenAsync();
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = "UPDATE fusion_tubs SET assigned_to='' WHERE assigned_to=$b";
-            cmd.Parameters.AddWithValue("$b", batchNo);
-            await cmd.ExecuteNonQueryAsync();
+            string where = string.IsNullOrWhiteSpace(batchNo) ? string.Empty : " AND batch_no=$b";
+            cmd.CommandText = $@"
+            SELECT tub_id, batch_no, supplier_name, supplier_id, lot_no, assigned_at, assigned_by
+            FROM fusion_tub_assignments
+            WHERE released_at = ''{where}
+            ORDER BY tub_id";
+            if (!string.IsNullOrWhiteSpace(batchNo))
+                cmd.Parameters.AddWithValue("$b", batchNo);
+
+            var list = new List<FusionTubAssignment>();
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                list.Add(MapTubAssignment(reader));
+            return list;
         }
+
+        public async Task<FusionTubAssignment?> GetActiveTubAssignmentAsync(string tubId)
+        {
+            await using var conn = await OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+            SELECT tub_id, batch_no, supplier_name, supplier_id, lot_no, assigned_at, assigned_by
+            FROM fusion_tub_assignments
+            WHERE tub_id=$t AND released_at = ''
+            ORDER BY id DESC
+            LIMIT 1;";
+            cmd.Parameters.AddWithValue("$t", tubId ?? string.Empty);
+            await using var reader = await cmd.ExecuteReaderAsync();
+            return await reader.ReadAsync() ? MapTubAssignment(reader) : null;
+        }
+
+        /// <summary>
+        /// Completes a migrated assignment whose supplier could not be inferred.
+        /// It never changes a real supplier assignment (release/reassign is required).
+        /// </summary>
+        public async Task SetActiveTubSupplierAsync(string tubId, string batchNo, string supplierName)
+        {
+            string supplier = (supplierName ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(tubId) || string.IsNullOrWhiteSpace(batchNo) || supplier.Length == 0)
+                throw new InvalidOperationException("Tub, batch and supplier are required.");
+
+            await using var conn = await OpenAsync();
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
+            try
+            {
+                string existing = string.Empty;
+                bool found = false;
+                using (var q = conn.CreateCommand())
+                {
+                    q.Transaction = tx;
+                    q.CommandText = @"
+                    SELECT supplier_name
+                    FROM fusion_tub_assignments
+                    WHERE tub_id=$t AND batch_no=$b AND released_at=''
+                    ORDER BY id DESC LIMIT 1;";
+                    q.Parameters.AddWithValue("$t", tubId);
+                    q.Parameters.AddWithValue("$b", batchNo);
+                    await using var r = await q.ExecuteReaderAsync();
+                    if (await r.ReadAsync())
+                    {
+                        found = true;
+                        existing = r.IsDBNull(0) ? string.Empty : r.GetString(0);
+                    }
+                }
+
+                if (!found)
+                    throw new InvalidOperationException($"Tub {tubId} has no active assignment on batch {batchNo}.");
+                if (!string.IsNullOrWhiteSpace(existing)
+                    && !string.Equals(existing, supplier, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"Tub {tubId} is already assigned to {existing}.");
+
+                if (string.IsNullOrWhiteSpace(existing))
+                {
+                    using (var upd = conn.CreateCommand())
+                    {
+                        upd.Transaction = tx;
+                        upd.CommandText = @"
+                        UPDATE fusion_tub_assignments
+                        SET supplier_name=$s
+                        WHERE tub_id=$t AND batch_no=$b AND released_at='' AND TRIM(supplier_name)='';";
+                        upd.Parameters.AddWithValue("$t", tubId);
+                        upd.Parameters.AddWithValue("$b", batchNo);
+                        upd.Parameters.AddWithValue("$s", supplier);
+                        await upd.ExecuteNonQueryAsync();
+                    }
+
+                    using (var ev = conn.CreateCommand())
+                    {
+                        ev.Transaction = tx;
+                        ev.CommandText = @"
+                        INSERT INTO fusion_tub_events (tub_id, event_type, weight_kg, created_at)
+                        VALUES ($t, 'SUPPLIER_SET', 0, datetime('now','localtime'));";
+                        ev.Parameters.AddWithValue("$t", tubId);
+                        await ev.ExecuteNonQueryAsync();
+                    }
+                }
+
+                await tx.CommitAsync();
+            }
+            catch
+            {
+                await tx.RollbackAsync();
+                throw;
+            }
+        }
+
+        public async Task<int> ReleaseTubAssignmentsAsync(IEnumerable<string> tubIds, string reason = "Released")
+        {
+            var ids = tubIds?.Where(t => !string.IsNullOrWhiteSpace(t))
+                .Select(t => t.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList() ?? new List<string>();
+            if (ids.Count == 0) return 0;
+
+            await using var conn = await OpenAsync();
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
+            try
+            {
+                int released = await ReleaseAssignmentsCoreAsync(conn, tx, ids, reason);
+                await tx.CommitAsync();
+                return released;
+            }
+            catch
+            {
+                await tx.RollbackAsync();
+                throw;
+            }
+        }
+
+        public async Task<int> ReleaseBatchTubAssignmentsAsync(string batchNo, string reason = "Batch assignments released")
+        {
+            if (string.IsNullOrWhiteSpace(batchNo)) return 0;
+            await using var conn = await OpenAsync();
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
+            try
+            {
+                var ids = new List<string>();
+                using (var q = conn.CreateCommand())
+                {
+                    q.Transaction = tx;
+                    q.CommandText = "SELECT tub_id FROM fusion_tub_assignments WHERE batch_no=$b AND released_at=''";
+                    q.Parameters.AddWithValue("$b", batchNo);
+                    await using var r = await q.ExecuteReaderAsync();
+                    while (await r.ReadAsync())
+                        ids.Add(r.GetString(0));
+                }
+
+                int released = await ReleaseAssignmentsCoreAsync(conn, tx, ids, reason);
+
+                // Clear any legacy orphan flag even if no assignment row existed.
+                using (var clr = conn.CreateCommand())
+                {
+                    clr.Transaction = tx;
+                    clr.CommandText = "UPDATE fusion_tubs SET assigned_to='' WHERE assigned_to=$b";
+                    clr.Parameters.AddWithValue("$b", batchNo);
+                    await clr.ExecuteNonQueryAsync();
+                }
+
+                await tx.CommitAsync();
+                return released;
+            }
+            catch
+            {
+                await tx.RollbackAsync();
+                throw;
+            }
+        }
+
+        // Kept for callers that only know a batch number.
+        public Task ClearBatchAssignmentsAsync(string batchNo)
+            => ReleaseBatchTubAssignmentsAsync(batchNo, "Assignments cleared");
 
         // Release individual tubs from their running batch so they can be assigned again.
-        public async Task<int> ReleaseTubsAsync(IEnumerable<string> tubIds)
+        public Task<int> ReleaseTubsAsync(IEnumerable<string> tubIds)
+            => ReleaseTubAssignmentsAsync(tubIds, "Released from Tub master");
+
+        private static async Task<int> ReleaseAssignmentsCoreAsync(
+            SqliteConnection conn,
+            SqliteTransaction tx,
+            IReadOnlyList<string> tubIds,
+            string reason)
         {
-            var ids = tubIds?.Where(t => !string.IsNullOrWhiteSpace(t)).Distinct().ToList() ?? new List<string>();
-            if (ids.Count == 0) return 0;
-            await using var conn = await OpenAsync();
-            using var cmd = conn.CreateCommand();
-            var names = ids.Select((_, i) => "$t" + i).ToList();
-            cmd.CommandText = $"UPDATE fusion_tubs SET assigned_to='' WHERE tub_id IN ({string.Join(",", names)})";
-            for (int i = 0; i < ids.Count; i++)
-                cmd.Parameters.AddWithValue(names[i], ids[i]);
-            return await cmd.ExecuteNonQueryAsync();
+            if (tubIds.Count == 0)
+            {
+                return 0;
+            }
+
+            var names = tubIds.Select((_, i) => "$t" + i).ToList();
+            int released;
+            using (var rel = conn.CreateCommand())
+            {
+                rel.Transaction = tx;
+                rel.CommandText = $@"
+                UPDATE fusion_tub_assignments
+                SET released_at = datetime('now','localtime'), release_reason = $r
+                WHERE released_at = '' AND tub_id IN ({string.Join(",", names)})";
+                rel.Parameters.AddWithValue("$r", reason ?? string.Empty);
+                for (int i = 0; i < tubIds.Count; i++)
+                    rel.Parameters.AddWithValue(names[i], tubIds[i]);
+                released = await rel.ExecuteNonQueryAsync();
+            }
+
+            using (var clr = conn.CreateCommand())
+            {
+                clr.Transaction = tx;
+                clr.CommandText = $"UPDATE fusion_tubs SET assigned_to='' WHERE tub_id IN ({string.Join(",", names)})";
+                for (int i = 0; i < tubIds.Count; i++)
+                    clr.Parameters.AddWithValue(names[i], tubIds[i]);
+                await clr.ExecuteNonQueryAsync();
+            }
+
+            foreach (var id in tubIds)
+            {
+                using var ev = conn.CreateCommand();
+                ev.Transaction = tx;
+                ev.CommandText = @"
+                INSERT INTO fusion_tub_events (tub_id, event_type, weight_kg, created_at)
+                VALUES ($t, 'RELEASED', 0, datetime('now','localtime'));";
+                ev.Parameters.AddWithValue("$t", id);
+                await ev.ExecuteNonQueryAsync();
+            }
+
+            return released;
         }
+
+        private static FusionTubAssignment MapTubAssignment(SqliteDataReader reader)
+            => new()
+            {
+                TubId = GetString(reader, "tub_id"),
+                BatchNo = GetString(reader, "batch_no"),
+                SupplierName = GetString(reader, "supplier_name"),
+                SupplierId = reader.IsDBNull(reader.GetOrdinal("supplier_id")) ? 0 : reader.GetInt32(reader.GetOrdinal("supplier_id")),
+                LotNo = GetString(reader, "lot_no"),
+                AssignedAt = GetString(reader, "assigned_at"),
+                AssignedBy = GetString(reader, "assigned_by"),
+            };
 
         public async Task AddInwardConsumptionAsync(string grnNo, double kg, double nuts)
         {

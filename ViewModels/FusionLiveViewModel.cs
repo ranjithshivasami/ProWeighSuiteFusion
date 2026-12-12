@@ -88,9 +88,8 @@ namespace ProWeighSuitePlatforms.ViewModels
         private static readonly string[] StepOrder =
             { "Batch Created", "Lot Created", "Running", "Paused", "Resumed", "Batch Completed" };
 
-        public List<string> OperatorNames { get; } = new() { "Ravi", "Karthik", "admin" };
-        private string _operatorName = "Ravi";
-        public string OperatorName { get => _operatorName; set => SetProperty(ref _operatorName, value); }
+        // Operator is always the logged-in user; no manual selection.
+        public string OperatorName => _username;
 
         public ObservableCollection<LiveBatchPill> Pills { get; } = new();
         public ObservableCollection<LiveLotRow> Lots { get; } = new();
@@ -101,7 +100,6 @@ namespace ProWeighSuitePlatforms.ViewModels
 
         private FusionBatch? _batch;
         public string SelectedBatchNo { get; private set; } = string.Empty;
-        private string? _lastLoadedBatchNo;
 
         private string _bannerText = "No batch yet.";
         public string BannerText { get => _bannerText; private set => SetProperty(ref _bannerText, value); }
@@ -111,6 +109,9 @@ namespace ProWeighSuitePlatforms.ViewModels
         public string BatchStatus { get => _batchStatus; private set => SetProperty(ref _batchStatus, value); }
         public bool IsRunning => string.Equals(_batchStatus, "running", StringComparison.OrdinalIgnoreCase);
         public bool IsCompleted => string.Equals(_batchStatus, "completed", StringComparison.OrdinalIgnoreCase);
+        // Tub assignment/repair is allowed while a batch exists and is not completed,
+        // including while paused (so migrated batches can be fixed before resuming).
+        public bool CanWorkWithTubs => _batch != null && !IsCompleted;
 
         private string _pillsNote = string.Empty;
         public string PillsNote { get => _pillsNote; private set => SetProperty(ref _pillsNote, value); }
@@ -209,6 +210,17 @@ namespace ProWeighSuitePlatforms.ViewModels
         private string _manualEpcTubInfo = string.Empty;
         public string ManualEpcTubInfo { get => _manualEpcTubInfo; private set => SetProperty(ref _manualEpcTubInfo, value); }
 
+        // Supplier used when an unassigned tub is scanned in the Live view. Assigning
+        // is explicit: the operator picks the supplier before the first weigh of a
+        // free/migrated tub, and the tub stays with that supplier until released.
+        public ObservableCollection<string> AssignmentSuppliers { get; } = new();
+        private string _selectedAssignmentSupplier = string.Empty;
+        public string SelectedAssignmentSupplier
+        {
+            get => _selectedAssignmentSupplier;
+            set => SetProperty(ref _selectedAssignmentSupplier, value);
+        }
+
         // Latest checkweigher push slot (continuous serial/TCP/ID510 modes).
         // Consume-once: a pushed value is recorded at most one time.
         private readonly object _weightSlotLock = new();
@@ -250,7 +262,9 @@ namespace ProWeighSuitePlatforms.ViewModels
                 return;
             }
             ManualEpcError = null;
-            ManualEpcTubInfo = $"{t.TubId} · {t.Colour} · {t.UsedCycles:N0} cycles";
+            ManualEpcTubInfo = string.IsNullOrWhiteSpace(t.AssignedSupplier)
+                ? $"{t.TubId} · {t.Colour} · {t.UsedCycles:N0} cycles · supplier not assigned"
+                : $"{t.TubId} · {t.Colour} · {t.UsedCycles:N0} cycles · {t.AssignedSupplier}";
         }
 
         internal static FusionTub? FindTubByEpc(IEnumerable<FusionTub> tubs, string val)
@@ -261,12 +275,6 @@ namespace ProWeighSuitePlatforms.ViewModels
             return tubs.FirstOrDefault(t => string.Equals(t.Epc, raw, StringComparison.OrdinalIgnoreCase)
                 || (q.Length > 0 && string.Equals((t.Epc ?? string.Empty).TrimStart('0'), q, StringComparison.OrdinalIgnoreCase)));
         }
-
-        private static bool TubFitsLot(FusionTub t, FusionPlanLot l) =>
-            string.Equals(l.Colour, "Mixed", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(l.Colour, "Virtual", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(l.Colour, "-", StringComparison.Ordinal)
-            || string.Equals(t.Colour, l.Colour, StringComparison.OrdinalIgnoreCase);
 
         // Zero-return gate: Fusion setting (zero_return true/false) takes precedence;
         // when Fusion is off/unset, fall back to the active scale's ZeroReturn flag.
@@ -575,6 +583,7 @@ namespace ProWeighSuitePlatforms.ViewModels
         public ICommand RefreshCommand { get; }
         public ICommand SelectBatchCommand { get; }
         public ICommand WeighNextTubCommand { get; }
+        public ICommand AssignTubCommand { get; }
         public ICommand ToggleAutoRunCommand { get; }
         public ICommand PauseResumeBatchCommand { get; }
         public ICommand CompleteBatchCommand { get; }
@@ -594,6 +603,7 @@ namespace ProWeighSuitePlatforms.ViewModels
                 else if (p is LiveBatchPill pill) await LoadAsync(pill.BatchNo);
             });
             WeighNextTubCommand = new ViewModels.RelayCommand(async _ => { await WeighNextTubAsync(); }, _ => IsRunning && !WaitingForZero && !IsAutoRunning);
+            AssignTubCommand = new ViewModels.RelayCommand(async _ => await AssignTubToSupplierAsync(), _ => CanWorkWithTubs && !IsAutoRunning);
             ToggleAutoRunCommand = new ViewModels.RelayCommand(async _ => await ToggleAutoRunAsync(), _ => IsRunning && !IsCompleted && _batch != null);
             PauseResumeBatchCommand = new ViewModels.RelayCommand(async _ => await PauseResumeBatchAsync(), _ => !IsCompleted && _batch != null);
             CompleteBatchCommand = new ViewModels.RelayCommand(async _ => await CompleteBatchAsync(), _ => !IsCompleted && _batch != null);
@@ -715,18 +725,7 @@ namespace ProWeighSuitePlatforms.ViewModels
                         && !string.Equals(b.Status, "Closed", StringComparison.OrdinalIgnoreCase))?.BatchNo
                         ?? batches.FirstOrDefault()?.BatchNo ?? string.Empty;
 
-                // When switching to a different batch, clear tub assignments so the
-                // new batch can start fresh. Completed batch data is preserved until
-                // this point. On first load there is no previous batch to clear.
-                if (!string.IsNullOrEmpty(SelectedBatchNo)
-                    && !string.Equals(SelectedBatchNo, _lastLoadedBatchNo, StringComparison.OrdinalIgnoreCase)
-                    && !string.IsNullOrEmpty(_lastLoadedBatchNo))
-                {
-                    await repo.ClearBatchAssignmentsAsync(SelectedBatchNo);
-                }
-
                 await RefreshBatchAsync();
-                _lastLoadedBatchNo = SelectedBatchNo;
                 // Mirror batch weighing: with ZeroReturn on, the first weigh of a
                 // running batch also waits for the scale to read near zero.
                 if (IsRunning)
@@ -793,12 +792,30 @@ namespace ProWeighSuitePlatforms.ViewModels
                     KpiProgressPct = 0;
                     RaisePropertyChanged(nameof(IsRunning));
                     RaisePropertyChanged(nameof(IsCompleted));
+                    RaisePropertyChanged(nameof(CanWorkWithTubs));
                     RaisePropertyChanged(nameof(PauseResumeButtonText));
+                    System.Windows.Input.CommandManager.InvalidateRequerySuggested();
                     StatusText = PillsNote;
                     return;
                 }
 
                 var lots = await repo.GetPlanLotsAsync(_batch.BatchNo);
+                int unassignedSupplier = tubs.Count(t =>
+                    string.Equals(t.AssignedTo, _batch.BatchNo, StringComparison.OrdinalIgnoreCase)
+                    && string.IsNullOrWhiteSpace(t.AssignedSupplier));
+                if (unassignedSupplier > 0)
+                    PillsNote += $" · {unassignedSupplier} tub(s) need supplier assignment";
+                var assignmentSuppliers = lots
+                    .Where(l => !l.IsCompleted && !l.IsPaused)
+                    .Select(l => l.SupplierName)
+                    .Where(s => !string.IsNullOrWhiteSpace(s))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                AssignmentSuppliers.Clear();
+                foreach (var supplier in assignmentSuppliers) AssignmentSuppliers.Add(supplier);
+                if (string.IsNullOrWhiteSpace(SelectedAssignmentSupplier)
+                    || !assignmentSuppliers.Any(s => string.Equals(s, SelectedAssignmentSupplier, StringComparison.OrdinalIgnoreCase)))
+                    SelectedAssignmentSupplier = assignmentSuppliers.FirstOrDefault() ?? string.Empty;
                 var events = await repo.GetBatchEventsAsync(_batch.BatchNo);
                 var tx = await repo.GetTransactionsAsync(_batch.BatchNo, 10);
                 var (near, expiredBelow) = await repo.GetConditionThresholdsAsync();
@@ -869,7 +886,7 @@ namespace ProWeighSuitePlatforms.ViewModels
                 LotsTitle = $"Lots in {_batch.BatchNo} (all lots count towards the batch target)";
                 foreach (var l in lots)
                 {
-                    var assigned = AssignedFor(tubs, _batch.BatchNo, l.Colour).Count;
+                    var assigned = AssignedFor(tubs, _batch.BatchNo, l.SupplierName).Count;
                     Lots.Add(new LiveLotRow
                     {
                         Lot = l,
@@ -897,7 +914,7 @@ namespace ProWeighSuitePlatforms.ViewModels
                         DoneNuts = done,
                         PlanNuts = plan,
                         DoneKg = sl.Sum(l => l.DoneKg),
-                        AssignedCount = AssignedFor(tubs, _batch.BatchNo, sl[0].Colour).Count,
+                        AssignedCount = AssignedFor(tubs, _batch.BatchNo, s).Count,
                         BalanceNuts = stock.Where(r => string.Equals(r.SupplierName, s, StringComparison.OrdinalIgnoreCase)).Sum(r => Math.Max(0, r.BalanceNuts)),
                         ProgressPct = plan > 0 ? Math.Min(100, (double)done / plan * 100) : 0,
                         ProgressText = $"{done:N0} of {plan:N0} nuts · {sl.Sum(l => l.DoneKg):N0} kg",
@@ -955,7 +972,9 @@ namespace ProWeighSuitePlatforms.ViewModels
 
                 RaisePropertyChanged(nameof(IsRunning));
                 RaisePropertyChanged(nameof(IsCompleted));
+                RaisePropertyChanged(nameof(CanWorkWithTubs));
                 RaisePropertyChanged(nameof(PauseResumeButtonText));
+                System.Windows.Input.CommandManager.InvalidateRequerySuggested();
                 if (string.IsNullOrEmpty(StatusText) || StatusText.StartsWith("Weigh failed", StringComparison.Ordinal))
                     StatusText = $"{_batch.BatchNo} · {doneTubs:N0}/{targetTubs:N0} tubs weighed.";
             }
@@ -965,13 +984,13 @@ namespace ProWeighSuitePlatforms.ViewModels
             }
         }
 
-        private static List<FusionTub> AssignedFor(List<FusionTub> tubs, string batchNo, string colour)
+        private static List<FusionTub> AssignedFor(List<FusionTub> tubs, string batchNo, string supplier)
         {
-            return tubs.Where(t => string.Equals(t.AssignedTo, batchNo, StringComparison.OrdinalIgnoreCase)
-                    && (string.Equals(colour, "Mixed", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(colour, "Virtual", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(colour, "-", StringComparison.Ordinal)
-                        || string.Equals(t.Colour, colour, StringComparison.OrdinalIgnoreCase))).ToList();
+            if (string.IsNullOrWhiteSpace(supplier)) return new List<FusionTub>();
+            return tubs.Where(t =>
+                    string.Equals(t.AssignedTo, batchNo, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(t.AssignedSupplier, supplier, StringComparison.OrdinalIgnoreCase))
+                .ToList();
         }
 
         private static string ColourOf(List<FusionTub> tubs, string tubId)
@@ -1052,31 +1071,34 @@ namespace ProWeighSuitePlatforms.ViewModels
                     await RefreshBatchAsync();
                     return false;
                 }
-                int total = open.Sum(l => l.Tubs - l.DoneTubs);
+
+                // A lot can only be weighed by tubs assigned to its supplier. The
+                // supplier comes from the persisted assignment, never from colour.
+                var assignments = await repo.GetActiveTubAssignmentsAsync(_batch.BatchNo);
+                var assignedSuppliers = new HashSet<string>(
+                    assignments.Where(a => !string.IsNullOrWhiteSpace(a.SupplierName)).Select(a => a.SupplierName),
+                    StringComparer.OrdinalIgnoreCase);
+                var eligible = open.Where(l => assignedSuppliers.Contains(l.SupplierName)).ToList();
+                if (eligible.Count == 0)
+                {
+                    StatusText = "No open lot has a tub assigned to its supplier. Scan a tub and choose its supplier, or release/reassign tubs in Tub master.";
+                    await RefreshBatchAsync();
+                    return false;
+                }
+
+                int total = eligible.Sum(l => Math.Max(0, l.Tubs - l.DoneTubs));
                 int r;
                 lock (_rand) { r = _rand.Next(Math.Max(1, total)); }
-                var lot = open[0];
-                foreach (var l in open) { r -= l.Tubs - l.DoneTubs; if (r < 0) { lot = l; break; } }
+                var lot = eligible[0];
+                foreach (var l in eligible) { r -= Math.Max(0, l.Tubs - l.DoneTubs); if (r < 0) { lot = l; break; } }
 
                 var tubs = await repo.GetTubsAsync();
-                var pool = AssignedFor(tubs, _batch.BatchNo, lot.Colour).Where(t => !t.IsBlocked).OrderBy(t => t.UsedCycles).ToList();
+                var pool = AssignedFor(tubs, _batch.BatchNo, lot.SupplierName)
+                    .Where(t => !t.IsBlocked).OrderBy(t => t.UsedCycles).ToList();
                 if (pool.Count == 0)
                 {
-                    pool = tubs.Where(t => string.IsNullOrEmpty(t.AssignedTo) && !t.IsBlocked && t.UsedCycles < 2000
-                            && (string.Equals(lot.Colour, "Mixed", StringComparison.OrdinalIgnoreCase)
-                                || string.Equals(lot.Colour, "Virtual", StringComparison.OrdinalIgnoreCase)
-                                || string.Equals(lot.Colour, "-", StringComparison.Ordinal)
-                                || string.Equals(t.Colour, lot.Colour, StringComparison.OrdinalIgnoreCase)))
-                        .OrderBy(t => t.UsedCycles).Take(4).ToList();
-                    if (pool.Count == 0)
-                    {
-                        StatusText = $"No free tubs for lot {lot.LotNo}.";
-                        return false;
-                    }
-                    await repo.SetTubsAssignedAsync(pool.Select(t => t.TubId), _batch.BatchNo);
-                    await _audit.LogFusionEventAsync(_username, "Fusion_Tubs_Assigned",
-                        "FusionBatch", _batch.BatchNo,
-                        $"Auto-assigned {pool.Count} free tub(s) to batch {_batch.BatchNo} for lot {lot.LotNo}.");
+                    StatusText = $"No free tub is assigned to {lot.SupplierName} for lot {lot.LotNo}.";
+                    return false;
                 }
                 var tub = pool[0];
                 return await WeighTubAsync(repo, lot, tub);
@@ -1093,10 +1115,109 @@ namespace ProWeighSuitePlatforms.ViewModels
             }
         }
 
+        /// <summary>
+        /// Explicit assignment/repair action from the Live view. Used for migrated
+        /// batches with a blank supplier and for binding a free tub to a supplier.
+        /// It never reassigns an already-supplied tub: release it in Tub master first.
+        /// </summary>
+        public async Task<bool> AssignTubToSupplierAsync()
+        {
+            if (_batch == null || IsCompleted)
+            {
+                StatusText = "Select a batch that is not completed.";
+                return false;
+            }
+            string epc = (_manualEpcText ?? string.Empty).Trim();
+            if (epc.Length == 0)
+            {
+                StatusText = "Scan or type a tub EPC first.";
+                return false;
+            }
+            string supplier = (_selectedAssignmentSupplier ?? string.Empty).Trim();
+            if (supplier.Length == 0)
+            {
+                StatusText = "Choose the supplier for this tub first.";
+                return false;
+            }
+
+            try
+            {
+                var repo = new FusionRepository(AppConfigurationManager.GetDatabasePath());
+                var tubs = await repo.GetTubsAsync();
+                _tubsCache.Clear();
+                _tubsCache.AddRange(tubs);
+                ValidateManualEpc();
+                if (ManualEpcError != null)
+                {
+                    StatusText = ManualEpcError;
+                    return false;
+                }
+                var tub = FindTubByEpc(tubs, epc);
+                if (tub == null)
+                {
+                    StatusText = $"EPC {epc} not found in the tub master.";
+                    return false;
+                }
+                string batchNo = _batch.BatchNo;
+                if (!string.IsNullOrEmpty(tub.AssignedTo)
+                    && !string.Equals(tub.AssignedTo, batchNo, StringComparison.OrdinalIgnoreCase))
+                {
+                    StatusText = $"{tub.TubId} is already assigned to {tub.AssignedTo}.";
+                    return false;
+                }
+
+                var existing = await repo.GetActiveTubAssignmentAsync(tub.TubId);
+                if (existing != null)
+                {
+                    if (!string.Equals(existing.BatchNo, batchNo, StringComparison.OrdinalIgnoreCase))
+                    {
+                        StatusText = $"{tub.TubId} is already assigned to batch {existing.BatchNo}.";
+                        return false;
+                    }
+                    string existingSupplier = (existing.SupplierName ?? string.Empty).Trim();
+                    if (existingSupplier.Length > 0
+                        && !string.Equals(existingSupplier, supplier, StringComparison.OrdinalIgnoreCase))
+                    {
+                        StatusText = $"{tub.TubId} is assigned to {existingSupplier}. Release it in Tub master before reassigning.";
+                        return false;
+                    }
+                    if (existingSupplier.Length == 0)
+                        await repo.SetActiveTubSupplierAsync(tub.TubId, batchNo, supplier);
+                }
+                else
+                {
+                    await repo.AssignTubsToBatchAsync(batchNo, new[]
+                    {
+                        new FusionTubAssignmentRequest
+                        {
+                            SupplierName = supplier,
+                            TubIds = new List<string> { tub.TubId }
+                        }
+                    }, _username);
+                }
+
+                await _audit.LogFusionEventAsync(_username, "Fusion_Tubs_Assigned",
+                    "FusionBatch", batchNo,
+                    $"Tub {tub.TubId} assigned to {supplier} for batch {batchNo} (manual Live view assignment).");
+                ManualEpcText = string.Empty;
+                _pendingScannedEpc = string.Empty;
+                StatusText = $"{tub.TubId} assigned to {supplier} for {batchNo}.";
+                await RefreshBatchAsync();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                StatusText = $"Assign failed: {ex.Message}";
+                await _audit.LogErrorAsync(_username, "Assign Fusion tub", ex);
+                return false;
+            }
+        }
+
         private async Task<bool> WeighManualEpcAsync(FusionRepository repo, string epc)
         {
             // Manual EPC scan: re-validate against fresh data; any failure blocks
             // with an error and ZERO writes.
+            string batchNo = _batch!.BatchNo;
             var tubs = await repo.GetTubsAsync();
             _tubsCache.Clear();
             _tubsCache.AddRange(tubs);
@@ -1116,34 +1237,120 @@ namespace ProWeighSuitePlatforms.ViewModels
                 StatusText = $"EPC {epc} not found in the tub master.";
                 return false;
             }
-            if (string.IsNullOrEmpty(tub.AssignedTo))
+            if (string.IsNullOrEmpty(tub.AssignedTo) || string.Equals(tub.AssignedTo, batchNo, StringComparison.OrdinalIgnoreCase))
             {
-                await repo.SetTubsAssignedAsync(new[] { tub.TubId }, _batch!.BatchNo);
-                await _audit.LogFusionEventAsync(_username, "Fusion_Tubs_Assigned",
-                    "FusionBatch", _batch.BatchNo,
-                    $"Tub {tub.TubId} assigned to batch {_batch.BatchNo} from manual EPC scan {epc}.");
+                var existing = await repo.GetActiveTubAssignmentAsync(tub.TubId);
+                string supplier;
+                if (existing != null)
+                {
+                    if (!string.Equals(existing.BatchNo, batchNo, StringComparison.OrdinalIgnoreCase))
+                    {
+                        StatusText = $"{tub.TubId} is already assigned to batch {existing.BatchNo}.";
+                        return false;
+                    }
+                    supplier = (existing.SupplierName ?? string.Empty).Trim();
+                    if (supplier.Length == 0)
+                    {
+                        var chosenRepair = (SelectedAssignmentSupplier ?? string.Empty).Trim();
+                        if (chosenRepair.Length == 0)
+                        {
+                            StatusText = $"{tub.TubId} has no supplier assignment. Choose a supplier above and weigh again.";
+                            return false;
+                        }
+                        await repo.SetActiveTubSupplierAsync(tub.TubId, batchNo, chosenRepair);
+                        supplier = chosenRepair;
+                        await _audit.LogFusionEventAsync(_username, "Fusion_Tubs_Assigned",
+                            "FusionBatch", batchNo,
+                            $"Tub {tub.TubId} supplier set to {supplier} for batch {batchNo} from manual EPC scan {epc}.");
+                    }
+                }
+                else
+                {
+                    var chosen = (SelectedAssignmentSupplier ?? string.Empty).Trim();
+                    if (chosen.Length == 0)
+                    {
+                        StatusText = $"{tub.TubId} is not assigned to a supplier. Choose a supplier above and weigh again.";
+                        return false;
+                    }
+                    await repo.AssignTubsToBatchAsync(batchNo, new[]
+                    {
+                        new FusionTubAssignmentRequest
+                        {
+                            SupplierName = chosen,
+                            TubIds = new List<string> { tub.TubId }
+                        }
+                    }, _username);
+                    supplier = chosen;
+                    await _audit.LogFusionEventAsync(_username, "Fusion_Tubs_Assigned",
+                        "FusionBatch", batchNo,
+                        $"Tub {tub.TubId} assigned to {supplier} for batch {batchNo} from manual EPC scan {epc}.");
+                }
+
+                SelectedAssignmentSupplier = supplier;
+                var lots = await repo.GetPlanLotsAsync(batchNo);
+                var lot = lots.Where(l => !l.IsCompleted && !l.IsPaused
+                        && string.Equals(l.SupplierName, supplier, StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(l => l.Tubs - l.DoneTubs)
+                    .FirstOrDefault();
+                if (lot == null)
+                {
+                    StatusText = $"No open lot for supplier {supplier}; {tub.TubId} stays assigned to {supplier}.";
+                    return false;
+                }
+                bool ok = await WeighTubAsync(repo, lot, tub);
+                if (ok)
+                {
+                    ManualEpcText = string.Empty;
+                    _pendingScannedEpc = string.Empty;
+                }
+                return ok;
             }
-            var lots = await repo.GetPlanLotsAsync(_batch!.BatchNo);
-            var lot = lots.Where(l => !l.IsCompleted && !l.IsPaused && TubFitsLot(tub, l))
-                .OrderByDescending(l => l.Tubs - l.DoneTubs)
-                .FirstOrDefault();
-            if (lot == null)
-            {
-                StatusText = $"No open lot accepts {tub.TubId} (colour {tub.Colour}).";
-                return false;
-            }
-            bool ok = await WeighTubAsync(repo, lot, tub);
-            if (ok)
-            {
-                ManualEpcText = string.Empty;
-                _pendingScannedEpc = string.Empty;
-            }
-            return ok;
+
+            StatusText = $"{tub.TubId} is already assigned to {tub.AssignedTo}.";
+            return false;
         }
 
         private async Task<bool> WeighTubAsync(FusionRepository repo, FusionPlanLot lot, FusionTub tub)
         {
             int np = Math.Max(1, _batch!.NutsPerTub);
+
+            // Hard guard: the tub must be actively assigned to this batch and to the
+            // selected lot's supplier. This is what keeps a tub with one supplier
+            // until it is explicitly released.
+            var assignment = await repo.GetActiveTubAssignmentAsync(tub.TubId);
+            if (assignment == null
+                || !string.Equals(assignment.BatchNo, _batch.BatchNo, StringComparison.OrdinalIgnoreCase))
+            {
+                StatusText = $"Tub {tub.TubId} is not assigned to {_batch.BatchNo} — not weighed.";
+                await _audit.LogFusionEventAsync(_username, "Fusion_Weigh_Blocked",
+                    "FusionBatch", _batch.BatchNo,
+                    $"Weigh blocked: tub {tub.TubId} has no active assignment on batch {_batch.BatchNo}.",
+                    AuditCategory.Transaction, AuditSeverity.Warning);
+                return false;
+            }
+
+            string assignedSupplier = (assignment.SupplierName ?? string.Empty).Trim();
+            if (assignedSupplier.Length == 0)
+            {
+                StatusText = $"Tub {tub.TubId} has no supplier assignment — not weighed.";
+                await _audit.LogFusionEventAsync(_username, "Fusion_Weigh_Blocked",
+                    "FusionBatch", _batch.BatchNo,
+                    $"Weigh blocked: tub {tub.TubId} has no supplier assignment.",
+                    AuditCategory.Transaction, AuditSeverity.Warning);
+                return false;
+            }
+
+            if (!string.Equals(assignedSupplier, lot.SupplierName, StringComparison.OrdinalIgnoreCase))
+            {
+                StatusText = $"Tub {tub.TubId} is assigned to {assignedSupplier}, not {lot.SupplierName} — not weighed.";
+                await _audit.LogFusionEventAsync(_username, "Fusion_Weigh_Blocked",
+                    "FusionBatch", _batch.BatchNo,
+                    $"Weigh blocked: tub {tub.TubId} is assigned to {assignedSupplier} " +
+                    $"but lot {lot.LotNo} belongs to {lot.SupplierName}.",
+                    AuditCategory.Transaction, AuditSeverity.Warning);
+                return false;
+            }
+
             // GRN-level stock guard: block a weigh that would drive the GRN balance negative.
             if (!string.IsNullOrWhiteSpace(lot.GrnNo))
             {
@@ -1220,7 +1427,7 @@ namespace ProWeighSuitePlatforms.ViewModels
             // supplier_id references the shared suppliers table (integer PK).
             // Fusion carries supplier_name text only, so resolve the id here
             // (mirrors the fusion supplier into the shared table when needed).
-            int supplierId = await repo.ResolveSupplierIdByNameAsync(lot.SupplierName);
+            int supplierId = await repo.ResolveSupplierIdByNameAsync(assignedSupplier);
             var tx = new FusionTransaction
             {
                 Id = Guid.NewGuid().ToString("N"),
@@ -1232,7 +1439,7 @@ namespace ProWeighSuitePlatforms.ViewModels
                 RecordedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                 Epc = tub.Epc,
                 TubCycles = tub.UsedCycles + 1,
-                SupplierName = lot.SupplierName,
+                SupplierName = assignedSupplier,
                 GrnNo = lot.GrnNo,
                 BayId = lot.BayId,
                 LotNo = lot.LotNo,
@@ -1405,7 +1612,7 @@ namespace ProWeighSuitePlatforms.ViewModels
             await repo.AddBatchEventAsync(_batch.BatchNo, "Batch Completed");
             // Release tubs immediately upon completion so they can be reused,
             // while keeping batch data (lots, weights, coconut counts) visible for review.
-            await repo.ClearBatchAssignmentsAsync(_batch.BatchNo);
+            await repo.ReleaseBatchTubAssignmentsAsync(_batch.BatchNo, "Batch completed");
             var detail = reason != null
                 ? $"Batch {_batch.BatchNo} completed automatically — {reason}; tubs released."
                 : $"Batch {_batch.BatchNo} completed {(auto ? "automatically" : "manually")}; tubs released.";
@@ -1578,7 +1785,15 @@ namespace ProWeighSuitePlatforms.ViewModels
                     CyclesPerTub = free.Count > 0 ? (double)tubs / free.Count : 0,
                 };
                 await repo.InsertPlanLotAsync(lot);
-                await repo.SetTubsAssignedAsync(free, _batch.BatchNo);
+                await repo.AssignTubsToBatchAsync(_batch.BatchNo, new[]
+                {
+                    new FusionTubAssignmentRequest
+                    {
+                        SupplierName = cand.SupplierName,
+                        LotNo = lot.LotNo,
+                        TubIds = free
+                    }
+                }, _username);
                 await repo.AddBatchEventAsync(_batch.BatchNo, "Lot Created");
                 await _audit.LogFusionEventAsync(_username, "Fusion_Lot_Added",
                     "FusionLot", lot.LotNo,

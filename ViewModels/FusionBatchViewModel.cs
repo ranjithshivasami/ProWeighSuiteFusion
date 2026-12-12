@@ -356,6 +356,14 @@ namespace ProWeighSuitePlatforms.ViewModels
             if (t == null) { _assignNote = $"Tub {val} not found in the tub master."; Replan(); return; }
             if (t.IsBlocked) { _assignNote = $"{t.TubId} is blocked."; Replan(); return; }
             if (t.UsedCycles >= _data.ReplaceAtCycles) { _assignNote = $"{t.TubId} has reached its cycle limit and needs replacement."; Replan(); return; }
+            if (!string.IsNullOrEmpty(t.AssignedTo) || !string.IsNullOrEmpty(t.AssignedSupplier))
+            {
+                _assignNote = string.IsNullOrEmpty(t.AssignedTo)
+                    ? $"{t.TubId} is already assigned to {t.AssignedSupplier}."
+                    : $"{t.TubId} is already assigned to {t.AssignedTo}.";
+                Replan();
+                return;
+            }
             var other = _asg.FirstOrDefault(kv => kv.Value.Contains(t.Epc));
             if (!string.IsNullOrEmpty(other.Key) && !string.Equals(other.Key, g.Supplier, StringComparison.OrdinalIgnoreCase))
             { _assignNote = $"{t.TubId} is already assigned to {other.Key}."; Replan(); return; }
@@ -549,25 +557,43 @@ namespace ProWeighSuitePlatforms.ViewModels
             return true;
         }
 
-        // Hold tubs for the running batch (persisted assigned_to; eligibility excludes them elsewhere).
+        // Holds tubs for the running batch and records the supplier each tub belongs
+        // to. The supplier mapping is persisted, not inferred from colour at weigh time.
         private async Task<int> AssignTubsToBatchAsync(FusionRepository repo, string batchNo, List<FusionPlanLot> lots, IReadOnlyList<FusionTub> tubs, int replaceAt)
         {
-            var toAssign = new List<string>();
+            var groups = new List<FusionTubAssignmentRequest>();
             if (IsVirtual)
             {
-                foreach (var epc in _asg.Values.SelectMany(x => x))
+                var plannedSuppliers = new HashSet<string>(
+                    lots.Select(l => l.SupplierName), StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in _asg)
                 {
-                    var t = tubs.FirstOrDefault(x => string.Equals(x.Epc, epc, StringComparison.OrdinalIgnoreCase));
-                    if (t != null && FusionBatchPlanner.IsEligible(t, replaceAt)) toAssign.Add(t.TubId);
+                    if (!plannedSuppliers.Contains(kv.Key)) continue;
+                    string supplier = lots.First(l =>
+                        string.Equals(l.SupplierName, kv.Key, StringComparison.OrdinalIgnoreCase)).SupplierName;
+                    var ids = new List<string>();
+                    foreach (var epc in kv.Value.Distinct(StringComparer.OrdinalIgnoreCase))
+                    {
+                        var t = tubs.FirstOrDefault(x => string.Equals(x.Epc, epc, StringComparison.OrdinalIgnoreCase));
+                        if (t == null)
+                            throw new InvalidOperationException($"Tub EPC {epc} was not found in the tub master.");
+                        if (!FusionBatchPlanner.IsEligible(t, replaceAt))
+                            throw new InvalidOperationException(
+                                $"Tub {t.TubId} is no longer free" +
+                                (string.IsNullOrEmpty(t.AssignedTo) ? "." : $" (assigned to {t.AssignedTo})."));
+                        ids.Add(t.TubId);
+                    }
+                    if (ids.Count > 0)
+                        groups.Add(new FusionTubAssignmentRequest { SupplierName = supplier, TubIds = ids });
                 }
             }
             else
             {
                 var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var s in lots.Select(l => l.SupplierName).Distinct(StringComparer.OrdinalIgnoreCase))
+                foreach (var supplier in lots.Select(l => l.SupplierName).Distinct(StringComparer.OrdinalIgnoreCase))
                 {
-                    var colour = lots.First(l => string.Equals(l.SupplierName, s, StringComparison.OrdinalIgnoreCase)).Colour;
-                    int planned = lots.Where(l => string.Equals(l.SupplierName, s, StringComparison.OrdinalIgnoreCase)).Sum(l => l.Tubs);
+                    var colour = lots.First(l => string.Equals(l.SupplierName, supplier, StringComparison.OrdinalIgnoreCase)).Colour;
+                    int planned = lots.Where(l => string.Equals(l.SupplierName, supplier, StringComparison.OrdinalIgnoreCase)).Sum(l => l.Tubs);
                     var pool = tubs
                         .Where(t => FusionBatchPlanner.IsEligible(t, replaceAt) && !used.Contains(t.TubId)
                             && (string.Equals(colour, "Mixed", StringComparison.OrdinalIgnoreCase)
@@ -577,11 +603,25 @@ namespace ProWeighSuitePlatforms.ViewModels
                         .Take(Math.Max(0, Math.Max(2, planned)))
                         .ToList();
                     foreach (var id in pool) used.Add(id);
-                    toAssign.AddRange(pool);
+                    if (pool.Count > 0)
+                        groups.Add(new FusionTubAssignmentRequest { SupplierName = supplier, TubIds = pool });
                 }
             }
-            await repo.SetTubsAssignedAsync(toAssign, batchNo);
-            return toAssign.Count;
+
+            if (groups.Count == 0) return 0;
+            try
+            {
+                await repo.AssignTubsToBatchAsync(batchNo, groups, _username);
+            }
+            catch
+            {
+                // Do not leave a half-created batch running with no supplier-owned
+                // tubs. Assignment is atomic, so release/close is safe here.
+                await repo.ReleaseBatchTubAssignmentsAsync(batchNo, "Tub assignment failed");
+                await repo.CloseBatchAsync(batchNo);
+                throw;
+            }
+            return groups.Sum(g => g.TubIds.Count);
         }
 
         public async Task CloseBatchAsync()

@@ -1,6 +1,7 @@
 // FUSION-PLAN.md Step 4 — plain data carriers for fusion_* rows (coconut/Fusion Link model).
 // DataGrid binding only; no behavior, no weighing_* references.
 using System;
+using System.Collections.Generic;
 
 namespace ProWeighSuitePlatforms.Models
 {
@@ -51,9 +52,28 @@ namespace ProWeighSuitePlatforms.Models
         public bool IsBlocked { get; set; }
         public string AgeingDate { get; set; } = string.Empty;  // yyyy-MM-dd
         public string AssignedTo { get; set; } = string.Empty;  // batch no (in-memory use)
-        public string AssignedLot { get; set; } = string.Empty;
+        public string AssignedSupplier { get; set; } = string.Empty; // active supplier assignment
+        public string AssignedLot { get; set; } = string.Empty;      // active lot assignment (optional)
 
         public string DisplayStatus => IsBlocked ? "Blocked" : (!string.IsNullOrEmpty(AssignedTo) ? "In use" : "Available");
+    }
+
+    public sealed class FusionTubAssignment
+    {
+        public string TubId { get; set; } = string.Empty;
+        public string BatchNo { get; set; } = string.Empty;
+        public string SupplierName { get; set; } = string.Empty;
+        public int SupplierId { get; set; }
+        public string LotNo { get; set; } = string.Empty;
+        public string AssignedAt { get; set; } = string.Empty;
+        public string AssignedBy { get; set; } = string.Empty;
+    }
+
+    public sealed class FusionTubAssignmentRequest
+    {
+        public string SupplierName { get; set; } = string.Empty;
+        public string LotNo { get; set; } = string.Empty;
+        public List<string> TubIds { get; set; } = new();
     }
 
     public sealed class FusionBatch

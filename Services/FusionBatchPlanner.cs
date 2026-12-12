@@ -94,7 +94,10 @@ namespace ProWeighSuitePlatforms.Services
         private const double TargetTolerancePct = 0.03;
 
         public static bool IsEligible(FusionTub t, int replaceAtCycles)
-            => !t.IsBlocked && string.IsNullOrEmpty(t.AssignedTo) && t.UsedCycles < replaceAtCycles;
+            => !t.IsBlocked
+               && string.IsNullOrEmpty(t.AssignedTo)
+               && string.IsNullOrEmpty(t.AssignedSupplier)
+               && t.UsedCycles < replaceAtCycles;
 
         public static PlanResult Plan(FusionPlanData data, PlanRequest req)
         {

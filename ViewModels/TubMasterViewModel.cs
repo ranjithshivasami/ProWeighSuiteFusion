@@ -31,7 +31,16 @@ namespace ProWeighSuitePlatforms.ViewModels
         public int CyclesLeft { get; set; }
         public int AgeingDays { get; set; }
         public string AgeingDisplay { get; set; } = string.Empty;
-        public string AssignedDisplay => string.IsNullOrWhiteSpace(Tub?.AssignedTo) ? "–" : Tub.AssignedTo;
+        public string AssignedDisplay
+        {
+            get
+            {
+                if (string.IsNullOrWhiteSpace(Tub?.AssignedTo)) return "–";
+                return string.IsNullOrWhiteSpace(Tub.AssignedSupplier)
+                    ? Tub.AssignedTo
+                    : $"{Tub.AssignedTo} · {Tub.AssignedSupplier}";
+            }
+        }
 
         private bool _isSelected;
         public bool IsSelected

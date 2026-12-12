@@ -174,6 +174,8 @@ namespace ProWeighSuitePlatforms.ViewModels
                     {
                         ExecuteCommand(connection, "DELETE FROM fusion_transactions");
                         ExecuteCommand(connection, "DELETE FROM fusion_tub_events");
+                        ExecuteCommand(connection, "DELETE FROM fusion_tub_assignments");
+                        ExecuteCommand(connection, "UPDATE fusion_tubs SET assigned_to=''");
                         ExecuteCommand(connection, "DELETE FROM fusion_bay_inventory");
                         ExecuteCommand(connection, "DELETE FROM fusion_batch_lots");
                         ExecuteCommand(connection, "DELETE FROM fusion_batches");
