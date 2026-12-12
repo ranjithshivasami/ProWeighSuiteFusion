@@ -28,7 +28,7 @@ xmlns:converters="clr-namespace:ProWeighSuitePlatforms.Converters"
                 <ResourceDictionary Source="Resources/MenuStyles.xaml"/>
             </ResourceDictionary.MergedDictionaries>
 
-            <!-- App version — single source is Version.props (1.1.6); keep this key in sync -->
+            <!-- App version — single source is Version.props (1.0.1); keep this key in sync -->
             <sys:String x:Key="AppVersion">1.0.1</sys:String>
 
             <converters:IsLessThanConverter x:Key="IsLessThanConverter" />

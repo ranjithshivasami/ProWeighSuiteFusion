@@ -45,6 +45,9 @@ namespace ProWeighSuitePlatforms.ViewModels
         public double Apw;
         public double AvailNuts;
         public double WeightKg;
+        // Balance weight available for planning: gross weight minus the 5 inward
+        // deductions minus already-consumed weight (matches the inward register's Bal kg).
+        public double AvailableKg;
         public double CoconutCount;
     }
 
@@ -197,6 +200,7 @@ namespace ProWeighSuitePlatforms.ViewModels
                     Apw = g.CoconutCount > 0 ? g.WeightKg / g.CoconutCount : 0,
                     AvailNuts = availNuts,
                     WeightKg = g.WeightKg,
+                    AvailableKg = avail - g.ConsumedKg,
                     CoconutCount = g.CoconutCount,
                 });
             }
@@ -248,6 +252,7 @@ namespace ProWeighSuitePlatforms.ViewModels
                 }
 
                 var c = UsableSlices(single, SingleSupplier, np);
+                double totalAvailKg = c.Sum(x => x.AvailableKg);
                 int rem = tubsNeeded;
                 var lots = new List<FusionPlanLot>();
                 foreach (var x in c)
@@ -345,8 +350,14 @@ namespace ProWeighSuitePlatforms.ViewModels
                 Checks.Add(new BatchCheck { Passed = tubsNeeded <= 0 || (mx != double.MaxValue && mx >= lp), Title = "Each supplier's tubs can keep up with the line", Detail = $"Max tub loop {(mx == double.MaxValue ? "-" : mx.ToString("F1"))} min; your loop time {lp} min" });
                 Checks.Add(new BatchCheck { Passed = nr == 0, Title = "Tub life", Detail = $"Tubs near or past replacement in this pool: {nr}" });
                 Checks.Add(new BatchCheck { Passed = tw > 0 && Math.Abs(planned - tw) / tw <= 0.03, Title = "Planned weight within 3% of target", Detail = $"{planned:N0} kg vs {tw:N0} kg" });
+                Checks.Add(new BatchCheck
+                {
+                    Passed = tw <= 0 || totalAvailKg >= tw,
+                    Title = "Target weight within available stock",
+                    Detail = $"Available {totalAvailKg:N0} kg vs target {tw:N0} kg"
+                });
 
-                CanCreate = lots.Count > 0 && sps.All(s => poolOf[s] > 0);
+                CanCreate = lots.Count > 0 && sps.All(s => poolOf[s] > 0) && (tw <= 0 || totalAvailKg >= tw);
             }
             catch
             {
@@ -456,6 +467,22 @@ namespace ProWeighSuitePlatforms.ViewModels
             {
                 double.TryParse(TargetWeight, out var tw);
                 double.TryParse(TargetApw, out var ta);
+
+                // Hard guard: never allow a batch whose target weight exceeds the stock
+                // actually available across the usable inward GRNs (Bal kg).
+                if (!IsManual && tw > 0)
+                {
+                    int np = NumInt(NutsPerTub, 50);
+                    var usable = UsableSlices(IsSingle, SingleSupplier, np);
+                    double totalAvailKg = usable.Sum(x => x.AvailableKg);
+                    if (totalAvailKg < tw)
+                    {
+                        throw new InvalidOperationException(
+                            $"Cannot create batch: target {tw:N0} kg exceeds available stock {totalAvailKg:N0} kg across the selected GRN(s). " +
+                            "Reduce the target weight or receive more stock first.");
+                    }
+                }
+
                 var repo = new FusionRepository(AppConfigurationManager.GetDatabasePath());
                 var batch = new FusionBatch
                 {
