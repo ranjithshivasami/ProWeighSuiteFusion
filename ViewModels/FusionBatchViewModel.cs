@@ -58,7 +58,7 @@ namespace ProWeighSuitePlatforms.ViewModels
         private readonly AuditService _audit = new();
         private readonly string _username;
 
-        public List<string> SupplierModes { get; } = new() { "Auto FEFO (any suppliers)", "Single supplier" };
+        public List<string> SupplierModes { get; } = new() { "Auto FEFO (any suppliers)", "Single supplier", "Manual select" };
         public List<string> TubModes { get; } = new() { "Colour based (orange / blue)", "Virtual (scan tub EPC)" };
         public List<string> LotModes { get; } = new() { "Auto FEFO, all lots now", "Auto FEFO, first lot only", "Supplier wise, add lots manually" };
         public ObservableCollection<string> SupplierNames { get; } = new();
@@ -79,10 +79,44 @@ namespace ProWeighSuitePlatforms.ViewModels
         private string _batchNo = string.Empty;
         public string BatchNo { get => _batchNo; private set => SetProperty(ref _batchNo, value); }
         private string _supplierMode = "Auto FEFO (any suppliers)";
-        public string SupplierMode { get => _supplierMode; set { if (SetProperty(ref _supplierMode, value)) { RaisePropertyChanged(nameof(IsSingle)); Replan(); } } }
+        public string SupplierMode
+        {
+            get => _supplierMode;
+            set
+            {
+                if (!SetProperty(ref _supplierMode, value)) return;
+                RaisePropertyChanged(nameof(IsSingle));
+                RaisePropertyChanged(nameof(IsManualSelect));
+                // Entering manual select starts the pick list empty; rows are added by hand.
+                if (IsManualSelect) PlanLots.Clear();
+                Replan();
+            }
+        }
         public bool IsSingle => SupplierMode == "Single supplier";
+        public bool IsManualSelect => SupplierMode == "Manual select";
         private string _singleSupplier = string.Empty;
         public string SingleSupplier { get => _singleSupplier; set { if (SetProperty(ref _singleSupplier, value)) Replan(); } }
+        // ---- manual supplier selection: hand-built pick-list rows (section 2) ----
+        private string _manualSupplier = string.Empty;
+        public string ManualSupplier { get => _manualSupplier; set { if (SetProperty(ref _manualSupplier, value)) RefreshManualGrns(); } }
+        private string _manualGrn = string.Empty;
+        public string ManualGrn { get => _manualGrn; set { if (SetProperty(ref _manualGrn, value)) RefreshManualPreview(); } }
+        private string _manualTubs = "1";
+        public string ManualTubs { get => _manualTubs; set { if (SetProperty(ref _manualTubs, value)) RefreshManualPreview(); } }
+        public ObservableCollection<string> ManualGrns { get; } = new();
+        // Manual select: every supplier in the master (active first), not just the active ones.
+        public ObservableCollection<string> ManualSupplierNames { get; } = new();
+        // Read-only entry-row cells that fill in as the user picks a GRN / types tubs.
+        private string _nextManualLot = "LOT-1";
+        public string NextManualLot { get => _nextManualLot; private set => SetProperty(ref _nextManualLot, value); }
+        private string _manualBestBefore = string.Empty;
+        public string ManualBestBefore { get => _manualBestBefore; private set => SetProperty(ref _manualBestBefore, value); }
+        private string _manualDaysLeft = string.Empty;
+        public string ManualDaysLeft { get => _manualDaysLeft; private set => SetProperty(ref _manualDaysLeft, value); }
+        private string _manualNuts = string.Empty;
+        public string ManualNuts { get => _manualNuts; private set => SetProperty(ref _manualNuts, value); }
+        private string _manualWeightKg = string.Empty;
+        public string ManualWeightKg { get => _manualWeightKg; private set => SetProperty(ref _manualWeightKg, value); }
         private string _tubMode = "Colour based (orange / blue)";
         public string TubMode { get => _tubMode; set { if (SetProperty(ref _tubMode, value)) Replan(); } }
         public bool IsVirtual => TubMode.StartsWith("Virtual", StringComparison.Ordinal);
@@ -149,6 +183,8 @@ namespace ProWeighSuitePlatforms.ViewModels
         public ICommand ClearAssignCommand { get; }
         public ICommand ScanTubCommand { get; }
         public ICommand ToggleFormCommand { get; }
+        public ICommand AddLotCommand { get; }
+        public ICommand RemoveLotCommand { get; }
 
         public FusionBatchViewModel(string username = "System")
         {
@@ -160,6 +196,8 @@ namespace ProWeighSuitePlatforms.ViewModels
             ClearAssignCommand = new ViewModels.RelayCommand(p => { if (p is AssignGroup g) { _asg[g.Supplier] = new List<string>(); _assignNote = string.Empty; Replan(); } });
             ScanTubCommand = new ViewModels.RelayCommand(p => { if (p is AssignGroup g) ScanTub(g); });
             ToggleFormCommand = new ViewModels.RelayCommand(_ => IsFormExpanded = !IsFormExpanded);
+            AddLotCommand = new ViewModels.RelayCommand(_ => AddManualLot(), _ => IsManualSelect);
+            RemoveLotCommand = new ViewModels.RelayCommand(p => { if (p is FusionPlanLot l) RemoveManualLot(l); }, _ => IsManualSelect);
             _ = LoadAsync();
         }
 
@@ -237,12 +275,14 @@ namespace ProWeighSuitePlatforms.ViewModels
                 KpiTpm = tpm.ToString("F2");
                 KpiInterval = tubsNeeded > 0 ? $"{(th * 3600 / tubsNeeded):F1} s/tub" : "-";
 
-                PlanLots.Clear();
+                PlanNotice = string.Empty;
                 AssignGroups.Clear();
                 Checks.Clear();
-                PlanNotice = string.Empty;
 
-                if (IsManual)
+                // Manual supplier selection keeps the hand-added rows; every other mode rebuilds the plan.
+                if (!IsManualSelect) PlanLots.Clear();
+
+                if (IsManual && !IsManualSelect)
                 {
                     KpiPlanned = "-";
                     PlanNotice = "Supplier wise mode: create the batch, then add each lot in the Live view after the batch is created.";
@@ -251,31 +291,50 @@ namespace ProWeighSuitePlatforms.ViewModels
                     return;
                 }
 
-                var c = UsableSlices(single, SingleSupplier, np);
-                double totalAvailKg = c.Sum(x => x.AvailableKg);
-                int rem = tubsNeeded;
                 var lots = new List<FusionPlanLot>();
-                foreach (var x in c)
+                double totalAvailKg;
+                if (IsManualSelect)
                 {
-                    int pt = Math.Min((int)Math.Floor(x.AvailNuts / np), rem);
-                    if (pt <= 0) continue;
-                    lots.Add(new FusionPlanLot
+                    RefreshManualPreview();
+                    // Rows the user added in section 2 are the plan; availability is
+                    // measured across just those GRNs.
+                    lots.AddRange(PlanLots);
+                    var picked = new HashSet<string>(lots.Select(l => l.GrnNo), StringComparer.OrdinalIgnoreCase);
+                    totalAvailKg = 0;
+                    foreach (var i in _inward)
                     {
-                        LotNo = $"LOT-{lots.Count + 1}",
-                        SupplierName = x.Supplier,
-                        GrnNo = x.GrnNo,
-                        BayId = x.Bay,
-                        BestBefore = x.BestBefore,
-                        DaysLeft = x.DaysLeft,
-                        Tubs = pt,
-                        Nuts = pt * np,
-                        WeightKg = pt * np * x.Apw,
-                    });
-                    rem -= pt;
-                    if (rem <= 0) break;
+                        if (!picked.Contains(i.GrnNo)) continue;
+                        double q = i.SampleKg + i.SpoilKg + i.WaterLossKg + i.BrokenKg + i.RejectionKg;
+                        totalAvailKg += i.WeightKg - q - i.ConsumedKg;
+                    }
                 }
-                if (LotMode.StartsWith("Auto FEFO, first", StringComparison.Ordinal) && lots.Count > 1)
-                    lots.RemoveRange(1, lots.Count - 1);
+                else
+                {
+                    var c = UsableSlices(single, SingleSupplier, np);
+                    totalAvailKg = c.Sum(x => x.AvailableKg);
+                    int rem = tubsNeeded;
+                    foreach (var x in c)
+                    {
+                        int pt = Math.Min((int)Math.Floor(x.AvailNuts / np), rem);
+                        if (pt <= 0) continue;
+                        lots.Add(new FusionPlanLot
+                        {
+                            LotNo = $"LOT-{lots.Count + 1}",
+                            SupplierName = x.Supplier,
+                            GrnNo = x.GrnNo,
+                            BayId = x.Bay,
+                            BestBefore = x.BestBefore,
+                            DaysLeft = x.DaysLeft,
+                            Tubs = pt,
+                            Nuts = pt * np,
+                            WeightKg = pt * np * x.Apw,
+                        });
+                        rem -= pt;
+                        if (rem <= 0) break;
+                    }
+                    if (LotMode.StartsWith("Auto FEFO, first", StringComparison.Ordinal) && lots.Count > 1)
+                        lots.RemoveRange(1, lots.Count - 1);
+                }
 
                 var sps = lots.Select(l => l.SupplierName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 bool one = sps.Count == 1, two = sps.Count == 2;
@@ -310,7 +369,20 @@ namespace ProWeighSuitePlatforms.ViewModels
                         mx = Math.Min(mx, poolOf[s] / (tpm * shareOf[s]));
                 }
 
-                foreach (var l in lots) PlanLots.Add(l);
+                if (IsManualSelect)
+                {
+                    // Rebuild the collection so renumbered lots and colours refresh on screen.
+                    PlanLots.Clear();
+                    for (int i = 0; i < lots.Count; i++)
+                    {
+                        lots[i].LotNo = $"LOT-{i + 1}";
+                        PlanLots.Add(lots[i]);
+                    }
+                }
+                else
+                {
+                    foreach (var l in lots) PlanLots.Add(l);
+                }
                 KpiPlanned = $"{lots.Sum(l => l.WeightKg):N0} kg";
 
                 // Tub assignment cards.
@@ -341,6 +413,10 @@ namespace ProWeighSuitePlatforms.ViewModels
                     AssignGroups.Add(g);
                 }
                 if (assignInfo.Count > 0) PlanNotice = string.Join(" · ", assignInfo);
+                if (IsManualSelect)
+                    PlanNotice = string.IsNullOrEmpty(PlanNotice)
+                        ? "Manual select mode: fill the entry row under the lot creation headers and press Add."
+                        : PlanNotice + " · Fill the entry row under the headers and press Add.";
 
                 int nr = _tubs.Count(t => Eligible(t) && t.UsedCycles >= 1600);
                 double planned = lots.Sum(l => l.WeightKg);
@@ -363,6 +439,118 @@ namespace ProWeighSuitePlatforms.ViewModels
             {
                 CanCreate = false;
             }
+        }
+
+        // ---- manual supplier selection: hand-built pick-list rows ----
+        private void RefreshManualGrns()
+        {
+            var grns = _inward
+                .Where(i => string.Equals(i.SupplierName, _manualSupplier, StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(i.GrnNo))
+                .Select(i => i.GrnNo)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(g => g, StringComparer.Ordinal)
+                .ToList();
+            ManualGrns.Clear();
+            foreach (var g in grns) ManualGrns.Add(g);
+            ManualGrn = grns.Count > 0 ? grns[0] : string.Empty;
+            // Tell the user what the cascade just did (and flag missing data).
+            if (!string.IsNullOrEmpty(_manualSupplier))
+                StatusText = grns.Count > 0
+                    ? $"{grns.Count} GRN(s) loaded for {ManualSupplier}."
+                    : $"No GRNs found for {ManualSupplier}.";
+        }
+
+        private static string InwardDate(FusionInward g)
+            => !string.IsNullOrEmpty(g.InwardDate) ? g.InwardDate
+                : (g.ReceivedAt.Length >= 10 ? g.ReceivedAt[..10] : DateTime.Today.ToString("yyyy-MM-dd"));
+
+        private FusionInward? FindManualInward()
+        {
+            string grn = ManualGrn?.Trim() ?? string.Empty;
+            string supplier = ManualSupplier?.Trim() ?? string.Empty;
+            if (grn.Length == 0 || supplier.Length == 0) return null;
+            return _inward.FirstOrDefault(i =>
+                string.Equals(i.GrnNo, grn, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(i.SupplierName, supplier, StringComparison.OrdinalIgnoreCase));
+        }
+
+        // Fills the read-only entry-row cells (next lot, best before, days left, nuts, kg).
+        private void RefreshManualPreview()
+        {
+            NextManualLot = $"LOT-{PlanLots.Count + 1}";
+            var g = FindManualInward();
+            if (g == null)
+            {
+                ManualBestBefore = string.Empty;
+                ManualDaysLeft = string.Empty;
+                ManualNuts = string.Empty;
+                ManualWeightKg = string.Empty;
+                return;
+            }
+            var bb = FusionConditions.BestBefore(InwardDate(g), g.ShelfLifeDays);
+            ManualBestBefore = bb.ToString("yyyy-MM-dd");
+            ManualDaysLeft = (bb.Date - DateTime.Today).Days.ToString();
+            int np = NumInt(NutsPerTub, 50);
+            int pt = NumInt(ManualTubs, 0);
+            double apw = g.CoconutCount > 0 ? g.WeightKg / g.CoconutCount : Num(TargetApw, 0.5);
+            ManualNuts = pt > 0 ? (pt * np).ToString("N0") : string.Empty;
+            ManualWeightKg = pt > 0 ? (pt * np * apw).ToString("N0") : string.Empty;
+        }
+
+        private void AddManualLot()
+        {
+            if (!IsManualSelect) return;
+            string supplier = ManualSupplier?.Trim() ?? string.Empty;
+            string grn = ManualGrn?.Trim() ?? string.Empty;
+            int np = NumInt(NutsPerTub, 50);
+            if (string.IsNullOrEmpty(supplier)) { StatusText = "Select a supplier first."; return; }
+            if (string.IsNullOrEmpty(grn)) { StatusText = "Select a GRN first."; return; }
+            int pt = NumInt(ManualTubs, 0);
+            if (pt <= 0) { StatusText = "Enter the number of tubs (1 or more)."; return; }
+
+            var g = FindManualInward();
+            if (g == null) { StatusText = $"GRN {grn} not found for {supplier}."; return; }
+
+            var bb = FusionConditions.BestBefore(InwardDate(g), g.ShelfLifeDays);
+            int left = (bb.Date - DateTime.Today).Days;
+            if (left < _expiredBelowDays) { StatusText = $"GRN {grn} is expired or too close to expiry."; return; }
+
+            double q = g.SampleKg + g.SpoilKg + g.WaterLossKg + g.BrokenKg + g.RejectionKg;
+            double availNuts = (g.WeightKg > 0 && g.CoconutCount > 0)
+                ? Math.Round((g.WeightKg - q) * g.CoconutCount / g.WeightKg) - g.ConsumedNuts : 0;
+            int used = PlanLots.Where(l => string.Equals(l.GrnNo, grn, StringComparison.OrdinalIgnoreCase)).Sum(l => l.Tubs);
+            int maxTubs = Math.Max(0, (int)Math.Floor(availNuts / np) - used);
+            if (pt > maxTubs)
+            {
+                StatusText = maxTubs <= 0
+                    ? $"No stock left in GRN {grn}."
+                    : $"Only {maxTubs} tub(s) available in GRN {grn} (including rows already added).";
+                return;
+            }
+
+            double apw = g.CoconutCount > 0 ? g.WeightKg / g.CoconutCount : Num(TargetApw, 0.5);
+            PlanLots.Add(new FusionPlanLot
+            {
+                LotNo = $"LOT-{PlanLots.Count + 1}",
+                SupplierName = supplier,
+                GrnNo = g.GrnNo,
+                BayId = g.BayId,
+                BestBefore = bb.ToString("yyyy-MM-dd"),
+                DaysLeft = left,
+                Tubs = pt,
+                Nuts = pt * np,
+                WeightKg = pt * np * apw,
+            });
+            StatusText = $"Added {pt} tub(s) from {grn} ({supplier}).";
+            Replan();
+        }
+
+        private void RemoveManualLot(FusionPlanLot? lot)
+        {
+            if (lot == null || !IsManualSelect || !PlanLots.Remove(lot)) return;
+            StatusText = $"Removed GRN {lot.GrnNo} from the pick list.";
+            Replan();   // Replan renumbers the remaining rows (LOT-1, LOT-2, ...).
         }
 
         private FusionTub? FindTub(string val)
@@ -421,6 +609,20 @@ namespace ProWeighSuitePlatforms.ViewModels
                 if (string.IsNullOrEmpty(SingleSupplier) && active.Count > 0)
                     SingleSupplier = active[0];
 
+                // Manual select: load every supplier in the master (active first), then
+                // (re)load the GRN list for the currently selected supplier.
+                var all = _suppliers
+                    .OrderByDescending(s => s.IsActive)
+                    .ThenBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+                    .Select(s => s.Name)
+                    .ToList();
+                ManualSupplierNames.Clear();
+                foreach (var n in all) ManualSupplierNames.Add(n);
+                if (string.IsNullOrEmpty(ManualSupplier) || !all.Contains(ManualSupplier))
+                    ManualSupplier = all.FirstOrDefault() ?? string.Empty;   // setter reloads the GRNs
+                else
+                    RefreshManualGrns();                                     // keep selection, refresh GRNs
+
                 var batches = await repo.GetBatchesAsync();
                 Batches.Clear();
                 foreach (var b in batches) Batches.Add(b);
@@ -470,7 +672,8 @@ namespace ProWeighSuitePlatforms.ViewModels
 
                 // Hard guard: never allow a batch whose target weight exceeds the stock
                 // actually available across the usable inward GRNs (Bal kg).
-                if (!IsManual && tw > 0)
+                // (Manual select is already gated by CanCreate, which checks the picked GRNs.)
+                if (!IsManual && !IsManualSelect && tw > 0)
                 {
                     int np = NumInt(NutsPerTub, 50);
                     var usable = UsableSlices(IsSingle, SingleSupplier, np);
@@ -489,10 +692,12 @@ namespace ProWeighSuitePlatforms.ViewModels
                     BatchNo = BatchNo.Trim(),
                     TargetKg = tw,
                     BatchDate = (_batchDate ?? DateTime.Today).ToString("yyyy-MM-dd"),
-                    SupplierMode = IsSingle ? "single" : "auto",
+                    SupplierMode = IsManualSelect ? "manual" : IsSingle ? "single" : "auto",
                     SupplierName = IsSingle ? SingleSupplier : string.Empty,
                     TubMode = IsVirtual ? "virtual" : "colour",
-                    LotMode = IsManual ? "manual" : (LotMode.StartsWith("Auto FEFO, first", StringComparison.Ordinal) ? "first" : "all"),
+                    LotMode = IsManualSelect ? "all"
+                        : IsManual ? "manual"
+                        : (LotMode.StartsWith("Auto FEFO, first", StringComparison.Ordinal) ? "first" : "all"),
                     TargetApwKg = ta,
                     NutsPerTub = NumInt(NutsPerTub, 50),
                     TargetHours = Num(TargetHours, 16),

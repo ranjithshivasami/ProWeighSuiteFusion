@@ -64,7 +64,7 @@ namespace ProWeighSuitePlatforms.Models
         public string CreatedAt { get; set; } = string.Empty;
         // Fusion-Link target extensions
         public string BatchDate { get; set; } = string.Empty;
-        public string SupplierMode { get; set; } = string.Empty; // auto / single
+        public string SupplierMode { get; set; } = string.Empty; // auto / single / manual
         public string SupplierName { get; set; } = string.Empty;
         public string TubMode { get; set; } = string.Empty;      // colour / virtual
         public string LotMode { get; set; } = string.Empty;      // all / first / manual

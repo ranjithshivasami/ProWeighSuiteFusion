@@ -2,6 +2,7 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
+             xmlns:sys="clr-namespace:System;assembly=System.Runtime"
              xmlns:converters="clr-namespace:ProWeighSuitePlatforms.Converters">
     <UserControl.Resources>
         <Style x:Key="BasicTableHeaderStyle" TargetType="DataGridColumnHeader" BasedOn="{StaticResource AppDataGridHeaderStyle}">
@@ -252,19 +253,123 @@
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <TextBlock Grid.Row="0" Text="2. Lot creation (FEFO pick list; orange = first supplier, blue = second)" FontWeight="SemiBold" FontSize="14" Foreground="#111827" Margin="0,0,0,4"/>
-                    <DataGrid Grid.Row="1" AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="True" ItemsSource="{Binding PlanLots}"
-                              MinWidth="1100" MaxHeight="420" VerticalAlignment="Top"
+                    <!-- Manual select: column headers + editable entry row, aligned with the grid columns
+                         (the DataGrid hides its own headers in this mode). -->
+                    <StackPanel Grid.Row="1"
+                                Visibility="{Binding IsManualSelect, Converter={StaticResource BoolToVisibilityConverter}}">
+                        <Border BorderBrush="#E5E7EB" BorderThickness="0,0,0,1">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="80*" MinWidth="70"/>
+                                    <ColumnDefinition Width="130*" MinWidth="130"/>
+                                    <ColumnDefinition Width="150*" MinWidth="150"/>
+                                    <ColumnDefinition Width="100*" MinWidth="100"/>
+                                    <ColumnDefinition Width="75*" MinWidth="70"/>
+                                    <ColumnDefinition Width="70*" MinWidth="70"/>
+                                    <ColumnDefinition Width="90*" MinWidth="90"/>
+                                    <ColumnDefinition Width="95*" MinWidth="95"/>
+                                    <ColumnDefinition Width="100*" MinWidth="100"/>
+                                    <ColumnDefinition Width="95*" MinWidth="95"/>
+                                    <ColumnDefinition Width="100*" MinWidth="100"/>
+                                    <ColumnDefinition Width="86*" MinWidth="86"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Lot" Margin="20,6,0,6" FontSize="13" FontWeight="SemiBold" Foreground="#111827" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1" Text="Supplier" Margin="20,6,0,6" FontSize="13" FontWeight="SemiBold" Foreground="#111827" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="2" Text="GRN · Bay" Margin="20,6,0,6" FontSize="13" FontWeight="SemiBold" Foreground="#111827" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="3" Text="Best before" Margin="20,6,0,6" FontSize="13" FontWeight="SemiBold" Foreground="#111827" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="4" Text="Days left" Margin="20,6,0,6" FontSize="13" FontWeight="SemiBold" Foreground="#111827" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="5" Text="Tubs" Margin="20,6,0,6" FontSize="13" FontWeight="SemiBold" Foreground="#111827" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="6" Text="Nuts" Margin="20,6,0,6" FontSize="13" FontWeight="SemiBold" Foreground="#111827" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="7" Text="Weight kg" Margin="20,6,0,6" FontSize="13" FontWeight="SemiBold" Foreground="#111827" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="8" Text="Tub colour" Margin="20,6,0,6" FontSize="13" FontWeight="SemiBold" Foreground="#111827" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="9" Text="Tubs in pool" Margin="20,6,0,6" FontSize="13" FontWeight="SemiBold" Foreground="#111827" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="10" Text="Cycles/tub" Margin="20,6,0,6" FontSize="13" FontWeight="SemiBold" Foreground="#111827" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                        <Grid Margin="0,6,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="80*" MinWidth="70"/>
+                                <ColumnDefinition Width="130*" MinWidth="130"/>
+                                <ColumnDefinition Width="150*" MinWidth="150"/>
+                                <ColumnDefinition Width="100*" MinWidth="100"/>
+                                <ColumnDefinition Width="75*" MinWidth="70"/>
+                                <ColumnDefinition Width="70*" MinWidth="70"/>
+                                <ColumnDefinition Width="90*" MinWidth="90"/>
+                                <ColumnDefinition Width="95*" MinWidth="95"/>
+                                <ColumnDefinition Width="100*" MinWidth="100"/>
+                                <ColumnDefinition Width="95*" MinWidth="95"/>
+                                <ColumnDefinition Width="100*" MinWidth="100"/>
+                                <ColumnDefinition Width="86*" MinWidth="86"/>
+                            </Grid.ColumnDefinitions>
+                            <!-- Lot (auto) -->
+                            <TextBox Grid.Column="0" Style="{StaticResource FormTextBoxStyle}" Margin="20,0,4,0"
+                                     Text="{Binding NextManualLot, Mode=OneWay}" IsReadOnly="True"/>
+                            <!-- Supplier (all suppliers in the master) -->
+                            <ComboBox Grid.Column="1" Style="{StaticResource FormComboBoxStyle}" Margin="20,0,4,0"
+                                      ItemsSource="{Binding ManualSupplierNames}" SelectedItem="{Binding ManualSupplier}"/>
+                            <!-- GRN · Bay -->
+                            <ComboBox Grid.Column="2" Style="{StaticResource FormComboBoxStyle}" Margin="20,0,4,0"
+                                      ItemsSource="{Binding ManualGrns}" SelectedItem="{Binding ManualGrn}"/>
+                            <!-- Best before (auto) -->
+                            <TextBox Grid.Column="3" Style="{StaticResource FormTextBoxStyle}" Margin="20,0,4,0"
+                                     Text="{Binding ManualBestBefore, Mode=OneWay}" IsReadOnly="True"/>
+                            <!-- Days left (auto) -->
+                            <TextBox Grid.Column="4" Style="{StaticResource FormTextBoxStyle}" Margin="20,0,4,0"
+                                     Text="{Binding ManualDaysLeft, Mode=OneWay}" IsReadOnly="True"/>
+                            <!-- Tubs (entry) -->
+                            <TextBox Grid.Column="5" Style="{StaticResource FormTextBoxStyle}" Margin="20,0,4,0"
+                                     Text="{Binding ManualTubs, UpdateSourceTrigger=PropertyChanged}">
+                                <TextBox.InputBindings>
+                                    <KeyBinding Key="Enter" Command="{Binding AddLotCommand}"/>
+                                </TextBox.InputBindings>
+                            </TextBox>
+                            <!-- Nuts (auto) -->
+                            <TextBox Grid.Column="6" Style="{StaticResource FormTextBoxStyle}" Margin="20,0,4,0"
+                                     Text="{Binding ManualNuts, Mode=OneWay}" IsReadOnly="True"/>
+                            <!-- Weight kg (auto) -->
+                            <TextBox Grid.Column="7" Style="{StaticResource FormTextBoxStyle}" Margin="20,0,4,0"
+                                     Text="{Binding ManualWeightKg, Mode=OneWay}" IsReadOnly="True"/>
+                            <!-- Tub colour / Tubs in pool / Cycles/tub: filled in once the row is added -->
+                            <TextBox Grid.Column="8" Style="{StaticResource FormTextBoxStyle}" Margin="20,0,4,0" IsReadOnly="True"/>
+                            <TextBox Grid.Column="9" Style="{StaticResource FormTextBoxStyle}" Margin="20,0,4,0" IsReadOnly="True"/>
+                            <TextBox Grid.Column="10" Style="{StaticResource FormTextBoxStyle}" Margin="20,0,4,0" IsReadOnly="True"/>
+                            <!-- Add -->
+                            <Button Grid.Column="11" Style="{StaticResource PrimaryButtonStyle}" Content="Add"
+                                    Margin="20,0,4,0" Padding="10,4" VerticalAlignment="Center"
+                                    Command="{Binding AddLotCommand}"/>
+                        </Grid>
+                    </StackPanel>
+                    <DataGrid Grid.Row="2" AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="True" ItemsSource="{Binding PlanLots}"
+                              VerticalAlignment="Top"
                               CanUserSortColumns="True"
-                              HeadersVisibility="Column"
                               CanUserResizeRows="False"
                               GridLinesVisibility="Horizontal"
                               HorizontalGridLinesBrush="#E5E7EB"
                               BorderBrush="#E5E7EB" BorderThickness="0"
-                              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
-                              EnableRowVirtualization="True" EnableColumnVirtualization="True"
-                              Style="{StaticResource AppDataGridStyle}">
+                              EnableRowVirtualization="True" EnableColumnVirtualization="True">
+                        <DataGrid.Style>
+                            <Style TargetType="DataGrid" BasedOn="{StaticResource AppDataGridStyle}">
+                                <Setter Property="HeadersVisibility" Value="Column"/>
+                                <Setter Property="HorizontalScrollBarVisibility" Value="Auto"/>
+                                <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+                                <Setter Property="MaxHeight" Value="420"/>
+                                <Style.Triggers>
+                                    <!-- Manual select: the column headers live in the editable entry row
+                                         above, so the grid shows only its rows. It grows with the page
+                                         (no internal scrollbars) so it always spans the full width and
+                                         stays perfectly aligned with the entry row. -->
+                                    <DataTrigger Binding="{Binding IsManualSelect}" Value="True">
+                                        <Setter Property="HeadersVisibility" Value="None"/>
+                                        <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+                                        <Setter Property="VerticalScrollBarVisibility" Value="Disabled"/>
+                                        <Setter Property="MaxHeight" Value="{x:Static sys:Double.PositiveInfinity}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </DataGrid.Style>
                         <DataGrid.Resources>
                             <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource BasicTableHeaderStyle}"/>
                         </DataGrid.Resources>
@@ -279,9 +384,9 @@
                             </Style>
                         </DataGrid.CellStyle>
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Lot" Binding="{Binding LotNo}" Width="80" MinWidth="70"/>
-                            <DataGridTextColumn Header="Supplier" Binding="{Binding SupplierName}" Width="110" MinWidth="130"/>
-                            <DataGridTextColumn Header="GRN · Bay" Width="150" MinWidth="150">
+                            <DataGridTextColumn Header="Lot" Binding="{Binding LotNo}" Width="80*" MinWidth="70"/>
+                            <DataGridTextColumn Header="Supplier" Binding="{Binding SupplierName}" Width="130*" MinWidth="130"/>
+                            <DataGridTextColumn Header="GRN · Bay" Width="150*" MinWidth="150">
                                 <DataGridTextColumn.Binding>
                                     <MultiBinding StringFormat="{}{0} · {1}">
                                         <Binding Path="GrnNo"/>
@@ -289,32 +394,52 @@
                                     </MultiBinding>
                                 </DataGridTextColumn.Binding>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Header="Best before" Binding="{Binding BestBefore}" Width="100" MinWidth="100"/>
-                            <DataGridTextColumn Header="Days left" Binding="{Binding DaysLeft}" Width="75" MinWidth="70">
+                            <DataGridTextColumn Header="Best before" Binding="{Binding BestBefore}" Width="100*" MinWidth="100"/>
+                            <DataGridTextColumn Header="Days left" Binding="{Binding DaysLeft}" Width="75*" MinWidth="70">
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Header="Tubs" Binding="{Binding Tubs}" Width="70" MinWidth="70">
+                            <DataGridTextColumn Header="Tubs" Binding="{Binding Tubs}" Width="70*" MinWidth="70">
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Header="Nuts" Binding="{Binding Nuts, StringFormat=N0}" Width="90" MinWidth="90">
+                            <DataGridTextColumn Header="Nuts" Binding="{Binding Nuts, StringFormat=N0}" Width="90*" MinWidth="90">
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Header="Weight kg" Binding="{Binding WeightKg, StringFormat=N0}" Width="95" MinWidth="95">
+                            <DataGridTextColumn Header="Weight kg" Binding="{Binding WeightKg, StringFormat=N0}" Width="95*" MinWidth="95">
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Header="Tub colour" Binding="{Binding Colour}" Width="90" MinWidth="100"/>
-                            <DataGridTextColumn Header="Tubs in pool" Binding="{Binding TubsInPool}" Width="95" MinWidth="95">
+                            <DataGridTextColumn Header="Tub colour" Binding="{Binding Colour}" Width="100*" MinWidth="100"/>
+                            <DataGridTextColumn Header="Tubs in pool" Binding="{Binding TubsInPool}" Width="95*" MinWidth="95">
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Header="Cycles/tub" Binding="{Binding CyclesPerTub, StringFormat=N0}" Width="100" MinWidth="100">
+                            <DataGridTextColumn Header="Cycles/tub" Binding="{Binding CyclesPerTub, StringFormat=N0}" Width="100*" MinWidth="100">
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
+                            <DataGridTemplateColumn Header="" Width="86*" MinWidth="86">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Button Content="Remove" Padding="8,1" FontSize="11"
+                                                Command="{Binding DataContext.RemoveLotCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding}">
+                                            <Button.Style>
+                                                <Style TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding DataContext.IsManualSelect, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
+                                                            <Setter Property="Visibility" Value="Visible"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Button.Style>
+                                        </Button>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
                         </DataGrid.Columns>
                     </DataGrid>
-                    <TextBlock Grid.Row="2" Text="{Binding PlanNotice}" Foreground="#c28200" Margin="4,6,4,2" TextWrapping="Wrap">
+                    <TextBlock Grid.Row="3" Text="{Binding PlanNotice}" Foreground="#c28200" Margin="4,6,4,2" TextWrapping="Wrap">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock">
-                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Setter Property="Visibility" Value="Visible"/>
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding PlanNotice}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                                     <DataTrigger Binding="{Binding PlanNotice}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
