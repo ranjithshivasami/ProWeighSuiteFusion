@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using ProWeighSuitePlatforms.Data;
 using ProWeighSuitePlatforms.Models;
+using ProWeighSuitePlatforms.Services;
 using Xunit;
 
 namespace ProWeighSuitePlatforms.Tests;
@@ -114,6 +115,68 @@ public sealed class FusionTubAssignmentTests : IAsyncLifetime
         var tubs = await _repository.GetTubsAsync();
         Assert.All(tubs, t => Assert.Equal(string.Empty, t.AssignedTo));
         Assert.All(tubs, t => Assert.Equal(string.Empty, t.AssignedSupplier));
+    }
+
+    [Fact]
+    public async Task Completing_a_batch_completes_and_releases_all_tubs_together()
+    {
+        await SeedBatchAsync("BATCH-C");
+        await SeedTubAsync("Tub_1", "EPC-1");
+        await SeedTubAsync("Tub_2", "EPC-2");
+        await _repository.AssignTubsToBatchAsync("BATCH-C", new[]
+        {
+            Group("Prabanjan", "Tub_1", "Tub_2")
+        });
+
+        int released = await _repository.CompleteBatchAndReleaseAsync("BATCH-C", "Batch completed");
+
+        Assert.Equal(2, released);
+        var batch = (await _repository.GetBatchesAsync()).Single(b => b.BatchNo == "BATCH-C");
+        Assert.Equal("completed", batch.Status);
+        Assert.False(string.IsNullOrWhiteSpace(batch.CompletedAt));
+        Assert.Empty(await _repository.GetActiveTubAssignmentsAsync("BATCH-C"));
+        var tubs = await _repository.GetTubsAsync();
+        Assert.All(tubs, t => Assert.Equal(string.Empty, t.AssignedTo));
+        Assert.All(tubs, t => Assert.Equal(string.Empty, t.AssignedSupplier));
+        var events = await _repository.GetBatchEventsAsync("BATCH-C");
+        Assert.Contains(events, e => e.Event == "Batch Completed");
+    }
+
+    [Fact]
+    public async Task Closing_a_batch_releases_all_of_its_tubs()
+    {
+        await SeedBatchAsync("BATCH-Z");
+        await SeedTubAsync("Tub_1", "EPC-1");
+        await _repository.AssignTubsToBatchAsync("BATCH-Z", new[] { Group("Prabanjan", "Tub_1") });
+
+        int released = await _repository.CloseBatchAsync("BATCH-Z", "Batch closed");
+
+        Assert.Equal(1, released);
+        var batch = (await _repository.GetBatchesAsync()).Single(b => b.BatchNo == "BATCH-Z");
+        Assert.Equal("Closed", batch.Status);
+        Assert.False(string.IsNullOrWhiteSpace(batch.CompletedAt));
+        Assert.Empty(await _repository.GetActiveTubAssignmentsAsync("BATCH-Z"));
+        var tub = (await _repository.GetTubsAsync()).Single(t => t.TubId == "Tub_1");
+        Assert.Equal(string.Empty, tub.AssignedTo);
+        Assert.Equal(string.Empty, tub.AssignedSupplier);
+    }
+
+    [Fact]
+    public async Task Startup_repair_releases_tubs_left_on_an_ended_batch()
+    {
+        await SeedBatchAsync("BATCH-R");
+        await SeedTubAsync("Tub_1", "EPC-1");
+        await _repository.AssignTubsToBatchAsync("BATCH-R", new[] { Group("Prabanjan", "Tub_1") });
+        // Legacy/interrupted flow: status completed, assignment row still active.
+        await _repository.CompleteBatchRunAsync("BATCH-R");
+        Assert.Single(await _repository.GetActiveTubAssignmentsAsync("BATCH-R"));
+
+        await new FusionDatabaseInit(_dbPath).EnsureCreatedAsync();
+
+        Assert.Empty(await _repository.GetActiveTubAssignmentsAsync("BATCH-R"));
+        var tub = (await _repository.GetTubsAsync()).Single(t => t.TubId == "Tub_1");
+        Assert.Equal(string.Empty, tub.AssignedTo);
+        Assert.Equal(string.Empty, tub.AssignedSupplier);
     }
 
     [Fact]
@@ -232,6 +295,54 @@ public sealed class FusionTubAssignmentTests : IAsyncLifetime
         var issues = await _repository.ValidateTubAssignmentsAsync();
 
         Assert.DoesNotContain(issues, i => i.TubId == "Tub_1");
+    }
+
+    [Fact]
+    public async Task Live_weigh_notifies_an_open_display_after_commit()
+    {
+        await SeedBatchAsync("BATCH-N");
+        await SeedTubAsync("Tub_1", "EPC-1");
+
+        string? notified = null;
+        void Handler(string batchNo) => notified = batchNo;
+        FusionLiveUpdates.BatchChanged += Handler;
+        try
+        {
+            await _repository.RecordLiveWeighAsync(new FusionTransaction
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                BatchNo = "BATCH-N",
+                TubId = "Tub_1",
+                SupplierName = "Prabanjan",
+                Weight = 40,
+                Uom = "kg",
+                Nuts = 80,
+                LotNo = "LOT-1",
+                RecordedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                TubCycles = 1,
+            }, 1, 40);
+        }
+        finally
+        {
+            FusionLiveUpdates.BatchChanged -= Handler;
+        }
+
+        Assert.Equal("BATCH-N", notified);
+    }
+
+    [Fact]
+    public async Task Startup_repair_keeps_running_batch_assignments()
+    {
+        await SeedBatchAsync("BATCH-A");
+        await SeedTubAsync("Tub_1", "EPC-1");
+        await _repository.AssignTubsToBatchAsync("BATCH-A", new[] { Group("Prabanjan", "Tub_1") });
+
+        await new FusionDatabaseInit(_dbPath).EnsureCreatedAsync();
+
+        Assert.Single(await _repository.GetActiveTubAssignmentsAsync("BATCH-A"));
+        var tub = (await _repository.GetTubsAsync()).Single(t => t.TubId == "Tub_1");
+        Assert.Equal("BATCH-A", tub.AssignedTo);
+        Assert.Equal("Prabanjan", tub.AssignedSupplier);
     }
 
     private Task RecordWeighAsync(string batchNo, string tubId, string supplier, double kg, int nuts, string lotNo)

@@ -336,6 +336,10 @@ namespace ProWeighSuitePlatforms.Data
             // blank and the operator must assign it explicitly.
             await BackfillTubAssignmentsAsync(conn);
 
+            // Self-repair: a completed/closed batch must never keep tubs assigned.
+            // This heals historical rows and any run interrupted after completion.
+            await RepairStaleTubAssignmentsAsync(conn);
+
             // Mirror fusion_suppliers into the shared suppliers table and backfill
             // supplier_id on inward/transactions (shared integer PK, per
             // FUSION-PLAN). Idempotent: only fills rows where supplier_id is 0.
@@ -433,6 +437,41 @@ namespace ProWeighSuitePlatforms.Data
             catch
             {
                 // Best-effort migration; the app-level assignment check remains authoritative.
+            }
+        }
+
+        /// <summary>
+        /// Releases active assignment rows and clears legacy <c>assigned_to</c>
+        /// flags for batches that are no longer running. Idempotent and best-effort:
+        /// startup must never fail because of stale assignment data.
+        /// </summary>
+        private static async Task RepairStaleTubAssignmentsAsync(SqliteConnection conn)
+        {
+            try
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = @"
+                UPDATE fusion_tub_assignments
+                SET released_at = datetime('now','localtime'),
+                    release_reason = CASE WHEN TRIM(release_reason) = '' THEN 'Batch ended (auto repair)' ELSE release_reason END
+                WHERE released_at = ''
+                  AND NOT EXISTS (
+                      SELECT 1 FROM fusion_batches b
+                      WHERE b.batch_no = fusion_tub_assignments.batch_no
+                        AND LOWER(TRIM(b.status)) IN ('open','running','paused'));
+
+                UPDATE fusion_tubs
+                SET assigned_to = ''
+                WHERE TRIM(assigned_to) <> ''
+                  AND NOT EXISTS (
+                      SELECT 1 FROM fusion_batches b
+                      WHERE b.batch_no = fusion_tubs.assigned_to
+                        AND LOWER(TRIM(b.status)) IN ('open','running','paused'));";
+                await cmd.ExecuteNonQueryAsync();
+            }
+            catch
+            {
+                // Best-effort repair; the assignment audit/release tools remain available.
             }
         }
 

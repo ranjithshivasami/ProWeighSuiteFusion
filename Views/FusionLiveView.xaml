@@ -145,14 +145,8 @@
                         <TextBox x:Name="ManualEpcBox" Margin="0,8,0,0" Style="{StaticResource FormTextBoxStyle}"
                                  Text="{Binding ManualEpcText, UpdateSourceTrigger=PropertyChanged}"
                                  materialDesign:HintAssist.Hint="Scan EPC ID"
-                                 ToolTip="Scan the tub EPC, then hit Weigh next tub (or Assign tub to set its supplier without weighing). Empty = auto-pick. Read-only while auto run is ON (scanner fills it)."
+                                 ToolTip="Scan the tub EPC, then hit Weigh next tub. Empty = auto-pick from the tubs assigned during batch creation. Unassigned tubs are rejected. Read-only while auto run is ON (scanner fills it)."
                                  IsEnabled="{Binding CanWorkWithTubs}" IsReadOnly="{Binding IsEpcReadOnly}" KeyDown="ManualEpcBox_KeyDown"/>
-                        <ComboBox Margin="0,6,0,0" Style="{StaticResource FormComboBoxStyle}"
-                                  ItemsSource="{Binding AssignmentSuppliers}"
-                                  SelectedItem="{Binding SelectedAssignmentSupplier}"
-                                  IsEnabled="{Binding CanWorkWithTubs}"
-                                  materialDesign:HintAssist.Hint="Assign unassigned tub to supplier"
-                                  ToolTip="Used only when the scanned tub has no supplier assignment yet. Assigned tubs keep their supplier until released."/>
                         <TextBlock Text="{Binding ManualEpcError}" FontSize="11" Foreground="#C81E1E" Margin="0,2,0,0" TextWrapping="Wrap"
                                    Visibility="{Binding ManualEpcError, Converter={StaticResource NullToVisibilityConverter}}"/>
                         <TextBlock Text="{Binding ManualEpcTubInfo}" FontSize="11" Foreground="#0E9F6E" Margin="0,2,0,0"
@@ -232,7 +226,6 @@
 
             <WrapPanel Grid.Row="3" Orientation="Horizontal" Margin="10,0,10,6">
                 <Button Margin="0,0,8,4" Style="{StaticResource PrimaryButtonStyle}" Content="Weigh next tub" Command="{Binding WeighNextTubCommand}" ToolTip="Manual: scan EPC then press. Disabled (read-only) while auto run is ON."/>
-                <Button Margin="0,0,8,4" Style="{StaticResource SecondaryButtonStyle}" Content="Assign tub" Command="{Binding AssignTubCommand}" ToolTip="Assign the scanned EPC to the selected supplier without weighing. Release the tub in Tub master first to change supplier."/>
                 <Button Margin="0,0,8,4" Style="{StaticResource SecondaryButtonStyle}" Content="{Binding AutoRunButtonText}" Command="{Binding ToggleAutoRunCommand}" ToolTip="Auto run: RFID scan + weight auto-captures; Weigh button is read-only while ON."/>
                 <Button Margin="0,0,8,4" Style="{StaticResource SecondaryButtonStyle}" Content="{Binding PauseResumeButtonText}" Command="{Binding PauseResumeBatchCommand}"/>
                 <Button Margin="0,0,8,4" Style="{StaticResource SecondaryButtonStyle}" Content="Complete batch" Command="{Binding CompleteBatchCommand}"/>

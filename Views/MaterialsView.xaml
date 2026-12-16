@@ -82,9 +82,14 @@
                               HorizontalGridLinesBrush="#E5E7EB"
                               BorderBrush="#E5E7EB" BorderThickness="0"
                               HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                              FrozenColumnCount="2"
                               Style="{StaticResource AppDataGridStyle}" SelectionChanged="DataGrid_SelectionChanged">
                         <DataGrid.Resources>
                             <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource BasicTableHeaderStyle}"/>
+                            <!-- Touch panning: allows swiping the table horizontally/vertically on touch panels. -->
+                            <Style TargetType="ScrollViewer">
+                                <Setter Property="PanningMode" Value="Both"/>
+                            </Style>
                         </DataGrid.Resources>
                         <DataGrid.RowStyle>
                             <Style TargetType="DataGridRow" BasedOn="{StaticResource AppDataGridRowStyle}">
@@ -98,7 +103,7 @@
                             </Style>
                         </DataGrid.CellStyle>
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="S No" Width="60" IsReadOnly="True" Binding="{Binding SerialNumber}" SortMemberPath="SerialNumber">
+                            <DataGridTextColumn Header="S No" Width="70" MinWidth="70" IsReadOnly="True" Binding="{Binding SerialNumber}" SortMemberPath="SerialNumber">
                                 <DataGridTextColumn.HeaderStyle>
                                     <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource AppDataGridHeaderCenterStyle}"/>
                                 </DataGridTextColumn.HeaderStyle>
@@ -106,7 +111,7 @@
                                     <Style TargetType="TextBlock" BasedOn="{StaticResource GridCellTextCenterStyle}"/>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTemplateColumn Header="Image" Width="70" IsReadOnly="True" CanUserSort="False">
+                            <DataGridTemplateColumn Header="Image" Width="90" MinWidth="90" IsReadOnly="True" CanUserSort="False">
                                 <DataGridTemplateColumn.HeaderStyle>
                                     <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource AppDataGridHeaderCenterStyle}"/>
                                 </DataGridTemplateColumn.HeaderStyle>
@@ -191,7 +196,7 @@
                                     <Style TargetType="TextBlock" BasedOn="{StaticResource GridCellTextRightStyle}"/>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTemplateColumn Header="Status" Width="110" CanUserSort="True" SortMemberPath="StatusText">
+                            <DataGridTemplateColumn Header="Status" Width="110" MinWidth="110" CanUserSort="True" SortMemberPath="StatusText">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <Border CornerRadius="4" Padding="8,3" HorizontalAlignment="Left">
@@ -221,7 +226,7 @@
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
-                            <DataGridTemplateColumn Header="Action" Width="80" CanUserSort="False">
+                            <DataGridTemplateColumn Header="Action" Width="90" MinWidth="90" CanUserSort="False">
                                 <DataGridTemplateColumn.HeaderStyle>
                                     <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource AppDataGridHeaderCenterStyle}"/>
                                 </DataGridTemplateColumn.HeaderStyle>

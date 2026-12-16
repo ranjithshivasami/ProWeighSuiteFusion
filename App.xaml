@@ -28,14 +28,15 @@ xmlns:converters="clr-namespace:ProWeighSuitePlatforms.Converters"
                 <ResourceDictionary Source="Resources/MenuStyles.xaml"/>
             </ResourceDictionary.MergedDictionaries>
 
-            <!-- App version — single source is Version.props (1.0.1); keep this key in sync -->
-            <sys:String x:Key="AppVersion">1.0.1</sys:String>
+            <!-- App version displayed in the UI; keep this in sync with the release version. -->
+            <sys:String x:Key="AppVersion">1.0.2</sys:String>
 
             <converters:IsLessThanConverter x:Key="IsLessThanConverter" />
             <converters:IsGreaterThanConverter x:Key="IsGreaterThanConverter" />
             <converters:DateOnlyConverter x:Key="DateOnlyConverter" />
             <converters:NullToVisibilityConverter x:Key="NullToVisibilityConverter" />
             <converters:BoolToActiveConverter x:Key="BoolToActiveConverter" />
+            <converters:BoolToYesNoConverter x:Key="BoolToYesNoConverter" />
             <converters:InverseBooleanConverter x:Key="InverseBooleanConverter" />
             <converters:InverseBooleanConverter x:Key="InverseBoolConverter" />
             <converters:BoolToVisibilityConverter x:Key="BoolToVisibilityConverter" />

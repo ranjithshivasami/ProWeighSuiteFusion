@@ -59,8 +59,8 @@
                     <DataGridTextColumn Header="Colour" Binding="{Binding Colour}" Width="110"/>
                     <DataGridTextColumn Header="Done tubs" Binding="{Binding DoneTubs}" Width="95"/>
                     <DataGridTextColumn Header="Done kg" Binding="{Binding DoneKg, StringFormat=N3}" Width="105"/>
-                    <DataGridCheckBoxColumn Header="Paused" Binding="{Binding IsPaused}" Width="85"/>
-                    <DataGridCheckBoxColumn Header="Completed" Binding="{Binding IsCompleted}" Width="95"/>
+                    <DataGridTextColumn Header="Paused" Binding="{Binding IsPaused, Converter={StaticResource BoolToYesNoConverter}}" Width="85"/>
+                    <DataGridTextColumn Header="Completed" Binding="{Binding IsCompleted, Converter={StaticResource BoolToYesNoConverter}}" Width="95"/>
                 </DataGrid.Columns>
             </DataGrid>
         </Border>

@@ -8,6 +8,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using ProWeighSuitePlatforms.Models;
+using ProWeighSuitePlatforms.Services;
 namespace ProWeighSuitePlatforms.Data
 {
     public sealed class FusionRepository
@@ -570,13 +571,52 @@ namespace ProWeighSuitePlatforms.Data
             return (v == null || v == DBNull.Value ? 0 : Convert.ToInt32(v)) + 1;
         }
 
-        public async Task CloseBatchAsync(string batchNo)
+        /// <summary>
+        /// Ends a batch and releases every tub it still holds in ONE transaction.
+        /// A closed batch keeps its weighed data for review but can no longer be
+        /// run or weighed into.
+        /// </summary>
+        public async Task<int> CloseBatchAsync(string batchNo, string reason = "Batch closed")
         {
+            if (string.IsNullOrWhiteSpace(batchNo)) return 0;
             await using var conn = await OpenAsync();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "UPDATE fusion_batches SET status='Closed' WHERE batch_no=$no";
-            cmd.Parameters.AddWithValue("$no", batchNo);
-            await cmd.ExecuteNonQueryAsync();
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
+            try
+            {
+                int changed;
+                using (var cmd = conn.CreateCommand())
+                {
+                    cmd.Transaction = tx;
+                    cmd.CommandText = @"
+                    UPDATE fusion_batches
+                    SET status='Closed',
+                        completed_at = CASE WHEN TRIM(completed_at)='' THEN datetime('now','localtime') ELSE completed_at END,
+                        paused_ms = paused_ms + CASE WHEN pause_started_at<>'' THEN CAST((strftime('%s','now','localtime') - strftime('%s',pause_started_at))*1000 AS INTEGER) ELSE 0 END,
+                        pause_started_at=''
+                    WHERE batch_no=$b;";
+                    cmd.Parameters.AddWithValue("$b", batchNo);
+                    changed = await cmd.ExecuteNonQueryAsync();
+                }
+
+                if (changed > 0)
+                {
+                    using var ev = conn.CreateCommand();
+                    ev.Transaction = tx;
+                    ev.CommandText = "INSERT INTO fusion_batch_events (batch_no, event, at) VALUES ($b, 'Batch Closed', datetime('now','localtime'));";
+                    ev.Parameters.AddWithValue("$b", batchNo);
+                    await ev.ExecuteNonQueryAsync();
+                }
+
+                int released = await ReleaseBatchAssignmentsCoreAsync(conn, tx, batchNo, reason);
+                await tx.CommitAsync();
+                FusionLiveUpdates.NotifyBatchChanged(batchNo);
+                return released;
+            }
+            catch
+            {
+                await tx.RollbackAsync();
+                throw;
+            }
         }
 
         // ===== Live batch run (running / paused / completed + turn-around) =====
@@ -641,6 +681,52 @@ namespace ProWeighSuitePlatforms.Data
             WHERE batch_no=$b AND status IN ('running','paused');";
             cmd.Parameters.AddWithValue("$b", batchNo);
             await cmd.ExecuteNonQueryAsync();
+        }
+
+        /// <summary>
+        /// Completes a running/paused batch and releases every tub it holds in ONE
+        /// transaction. Either the batch ends completed with all its tubs free, or
+        /// nothing changes — a completed batch can never strand assigned tubs.
+        /// </summary>
+        public async Task<int> CompleteBatchAndReleaseAsync(string batchNo, string reason = "Batch completed")
+        {
+            if (string.IsNullOrWhiteSpace(batchNo)) return 0;
+            await using var conn = await OpenAsync();
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
+            try
+            {
+                int changed;
+                using (var cmd = conn.CreateCommand())
+                {
+                    cmd.Transaction = tx;
+                    cmd.CommandText = @"
+                    UPDATE fusion_batches SET status='completed', completed_at=datetime('now','localtime'),
+                        paused_ms = paused_ms + CASE WHEN pause_started_at<>'' THEN CAST((strftime('%s','now','localtime') - strftime('%s',pause_started_at))*1000 AS INTEGER) ELSE 0 END,
+                        pause_started_at=''
+                    WHERE batch_no=$b AND LOWER(status) IN ('running','paused','open');";
+                    cmd.Parameters.AddWithValue("$b", batchNo);
+                    changed = await cmd.ExecuteNonQueryAsync();
+                }
+
+                if (changed > 0)
+                {
+                    using var ev = conn.CreateCommand();
+                    ev.Transaction = tx;
+                    ev.CommandText = "INSERT INTO fusion_batch_events (batch_no, event, at) VALUES ($b, 'Batch Completed', datetime('now','localtime'));";
+                    ev.Parameters.AddWithValue("$b", batchNo);
+                    await ev.ExecuteNonQueryAsync();
+                }
+
+                int released = await ReleaseBatchAssignmentsCoreAsync(conn, tx, batchNo, reason);
+                await tx.CommitAsync();
+                FusionLiveUpdates.NotifyBatchChanged(batchNo);
+                return released;
+            }
+            catch
+            {
+                await tx.RollbackAsync();
+                throw;
+            }
         }
 
         public async Task UpdateLotRunAsync(string batchNo, string lotNo, int doneTubs, double doneKg, int doneNuts = 0)
@@ -809,6 +895,9 @@ namespace ProWeighSuitePlatforms.Data
                 }
 
                 await txx.CommitAsync();
+                // Wake an open Display mode immediately instead of waiting for its
+                // fallback poll; the event fires only after the transaction commits.
+                FusionLiveUpdates.NotifyBatchChanged(tx.BatchNo);
             }
             catch
             {
@@ -1074,29 +1163,9 @@ namespace ProWeighSuitePlatforms.Data
             await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync();
             try
             {
-                var ids = new List<string>();
-                using (var q = conn.CreateCommand())
-                {
-                    q.Transaction = tx;
-                    q.CommandText = "SELECT tub_id FROM fusion_tub_assignments WHERE batch_no=$b AND released_at=''";
-                    q.Parameters.AddWithValue("$b", batchNo);
-                    await using var r = await q.ExecuteReaderAsync();
-                    while (await r.ReadAsync())
-                        ids.Add(r.GetString(0));
-                }
-
-                int released = await ReleaseAssignmentsCoreAsync(conn, tx, ids, reason);
-
-                // Clear any legacy orphan flag even if no assignment row existed.
-                using (var clr = conn.CreateCommand())
-                {
-                    clr.Transaction = tx;
-                    clr.CommandText = "UPDATE fusion_tubs SET assigned_to='' WHERE assigned_to=$b";
-                    clr.Parameters.AddWithValue("$b", batchNo);
-                    await clr.ExecuteNonQueryAsync();
-                }
-
+                int released = await ReleaseBatchAssignmentsCoreAsync(conn, tx, batchNo, reason);
                 await tx.CommitAsync();
+                FusionLiveUpdates.NotifyBatchChanged(batchNo);
                 return released;
             }
             catch
@@ -1104,6 +1173,41 @@ namespace ProWeighSuitePlatforms.Data
                 await tx.RollbackAsync();
                 throw;
             }
+        }
+
+        /// <summary>
+        /// Releases every active assignment row for a batch and clears the legacy
+        /// <c>fusion_tubs.assigned_to</c> flag. Caller owns the transaction.
+        /// </summary>
+        private static async Task<int> ReleaseBatchAssignmentsCoreAsync(
+            SqliteConnection conn,
+            SqliteTransaction tx,
+            string batchNo,
+            string reason)
+        {
+            var ids = new List<string>();
+            using (var q = conn.CreateCommand())
+            {
+                q.Transaction = tx;
+                q.CommandText = "SELECT tub_id FROM fusion_tub_assignments WHERE batch_no=$b AND released_at=''";
+                q.Parameters.AddWithValue("$b", batchNo);
+                await using var r = await q.ExecuteReaderAsync();
+                while (await r.ReadAsync())
+                    ids.Add(r.GetString(0));
+            }
+
+            int released = await ReleaseAssignmentsCoreAsync(conn, tx, ids, reason);
+
+            // Clear any legacy orphan flag even if no assignment row existed.
+            using (var clr = conn.CreateCommand())
+            {
+                clr.Transaction = tx;
+                clr.CommandText = "UPDATE fusion_tubs SET assigned_to='' WHERE assigned_to=$b";
+                clr.Parameters.AddWithValue("$b", batchNo);
+                await clr.ExecuteNonQueryAsync();
+            }
+
+            return released;
         }
 
         // Kept for callers that only know a batch number.

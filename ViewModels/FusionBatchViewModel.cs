@@ -616,9 +616,8 @@ namespace ProWeighSuitePlatforms.ViewModels
             catch
             {
                 // Do not leave a half-created batch running with no supplier-owned
-                // tubs. Assignment is atomic, so release/close is safe here.
-                await repo.ReleaseBatchTubAssignmentsAsync(batchNo, "Tub assignment failed");
-                await repo.CloseBatchAsync(batchNo);
+                // tubs. Closing releases whatever assignment made it through.
+                await repo.CloseBatchAsync(batchNo, "Tub assignment failed");
                 throw;
             }
             return groups.Sum(g => g.TubIds.Count);
@@ -634,11 +633,11 @@ namespace ProWeighSuitePlatforms.ViewModels
             try
             {
                 var repo = new FusionRepository(AppConfigurationManager.GetDatabasePath());
-                await repo.CloseBatchAsync(SelectedBatch.BatchNo);
+                int released = await repo.CloseBatchAsync(SelectedBatch.BatchNo, "Batch closed");
                 await _audit.LogFusionEventAsync(_username, "Fusion_Batch_Closed",
                     "FusionBatch", SelectedBatch.BatchNo,
-                    $"Batch {SelectedBatch.BatchNo} closed.");
-                StatusText = $"Closed batch {SelectedBatch.BatchNo}.";
+                    $"Batch {SelectedBatch.BatchNo} closed; {released} tub(s) released.");
+                StatusText = $"Closed batch {SelectedBatch.BatchNo} ({released} tub(s) released).";
                 await LoadAsync();
             }
             catch (Exception ex)

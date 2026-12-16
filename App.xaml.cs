@@ -209,20 +209,6 @@ namespace ProWeighSuitePlatforms
             catch { }
         }
 
-        private void ApplyHostVersion()
-        {
-            try
-            {
-                var version = typeof(App).Assembly.GetName().Version?.ToString(3);
-                if (!string.IsNullOrWhiteSpace(version))
-                    Resources["AppVersion"] = version;
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"[App] host version stamp failed (non-fatal): {ex.Message}");
-            }
-        }
-
         private static void ApplyBrandVisuals()
         {
             try
@@ -312,8 +298,6 @@ namespace ProWeighSuitePlatforms
 
         protected override async void OnStartup(StartupEventArgs e)
         {
-            ApplyHostVersion();
-
             // Branding + license: simple direct setup, no DI container.
             Branding = new FileBrandingProvider();
             BrandingInfo.Provider = Branding;
