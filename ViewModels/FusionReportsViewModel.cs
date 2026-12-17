@@ -99,6 +99,25 @@ namespace ProWeighSuitePlatforms.ViewModels
         private DateTime _to = DateTime.Today;
         public DateTime To { get => _to; set => SetProperty(ref _to, value); }
 
+        public const string AllSuppliersOption = "All Suppliers";
+
+        /// <summary>Supplier names present in the loaded date range, plus "All Suppliers".</summary>
+        public ObservableCollection<string> SupplierFilterOptions { get; } = new() { AllSuppliersOption };
+
+        private string _selectedSupplierFilter = AllSuppliersOption;
+        public string SelectedSupplierFilter
+        {
+            get => _selectedSupplierFilter;
+            set
+            {
+                var normalized = string.IsNullOrWhiteSpace(value) ? AllSuppliersOption : value;
+                if (SetProperty(ref _selectedSupplierFilter, normalized) && !_isRefreshingSupplierOptions)
+                    ApplySearchFilter();
+            }
+        }
+
+        private bool _isRefreshingSupplierOptions;
+
         private string _statusText = string.Empty;
         public string StatusText { get => _statusText; private set => SetProperty(ref _statusText, value); }
 
@@ -245,9 +264,13 @@ namespace ProWeighSuitePlatforms.ViewModels
                 }
 
                 ReIndexSNo();
+                RefreshSupplierFilterOptions();
                 ApplySearchFilter();
 
-                StatusText = $"{ReportData.Count} transaction(s) from {From:dd-MM-yyyy} to {To:dd-MM-yyyy}.";
+                var supplierSuffix = string.Equals(SelectedSupplierFilter, AllSuppliersOption, StringComparison.OrdinalIgnoreCase)
+                    ? string.Empty
+                    : $" for supplier \"{SelectedSupplierFilter}\"";
+                StatusText = $"{ReportData.Count} transaction(s) from {From:dd-MM-yyyy} to {To:dd-MM-yyyy}{supplierSuffix}.";
             }
             catch (Exception ex)
             {
@@ -255,21 +278,72 @@ namespace ProWeighSuitePlatforms.ViewModels
             }
         }
 
+        private void RefreshSupplierFilterOptions()
+        {
+            if (!_reportTable.Columns.Contains("supplier_name"))
+                return;
+
+            var previous = _selectedSupplierFilter;
+
+            var suppliers = _reportTable.Rows
+                .Cast<DataRow>()
+                .Select(r => (r["supplier_name"]?.ToString() ?? string.Empty).Trim())
+                .Where(s => s.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            _isRefreshingSupplierOptions = true;
+            try
+            {
+                SupplierFilterOptions.Clear();
+                SupplierFilterOptions.Add(AllSuppliersOption);
+                foreach (var supplier in suppliers)
+                    SupplierFilterOptions.Add(supplier);
+            }
+            finally
+            {
+                _isRefreshingSupplierOptions = false;
+            }
+
+            var restored = SupplierFilterOptions.Contains(previous, StringComparer.OrdinalIgnoreCase)
+                ? SupplierFilterOptions.First(s => string.Equals(s, previous, StringComparison.OrdinalIgnoreCase))
+                : AllSuppliersOption;
+
+            if (!string.Equals(_selectedSupplierFilter, restored, StringComparison.Ordinal))
+            {
+                _selectedSupplierFilter = restored;
+                RaisePropertyChanged(nameof(SelectedSupplierFilter));
+            }
+        }
+
         private void ApplySearchFilter()
         {
             if (ReportData == null || ReportData.Table == null) return;
 
-            if (string.IsNullOrWhiteSpace(_searchText))
-                ReportData.RowFilter = null;
-            else
+            var filters = new List<string>();
+
+            if (!string.IsNullOrWhiteSpace(_searchText))
             {
                 var search = _searchText.Replace("'", "''");
-                var conditions = _reportTable.Columns
+                var searchConditions = _reportTable.Columns
                     .Cast<DataColumn>()
                     .Where(c => c.DataType == typeof(string))
-                    .Select(c => $"[{c.ColumnName}] LIKE '%{search}%'");
-                ReportData.RowFilter = string.Join(" OR ", conditions);
+                    .Select(c => $"[{c.ColumnName}] LIKE '%{search}%'")
+                    .ToList();
+                if (searchConditions.Count > 0)
+                    filters.Add("(" + string.Join(" OR ", searchConditions) + ")");
             }
+
+            if (!string.IsNullOrWhiteSpace(_selectedSupplierFilter) &&
+                !string.Equals(_selectedSupplierFilter, AllSuppliersOption, StringComparison.OrdinalIgnoreCase) &&
+                _reportTable.Columns.Contains("supplier_name"))
+            {
+                var supplier = _selectedSupplierFilter.Replace("'", "''");
+                filters.Add($"[supplier_name] = '{supplier}'");
+            }
+
+            ReportData.RowFilter = filters.Count == 0 ? null : string.Join(" AND ", filters);
             ReIndexSNo();
         }
 

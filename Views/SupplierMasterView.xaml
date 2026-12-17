@@ -293,10 +293,24 @@
                                      Text="{Binding FilterText, UpdateSourceTrigger=PropertyChanged}"
                                      materialDesign:HintAssist.Hint="Search name, location, phone..."
                                      ToolTip="Search name, location, phone..."/>
+                            <Button x:Name="SupplierConfigButton" Margin="8,0,0,0" Style="{StaticResource SecondaryButtonStyle}"
+                                    Click="SupplierConfigButton_Click" Content="⋮" Padding="10,2" ToolTip="Template / Import / Export">
+                                <Button.ContextMenu>
+                                    <ContextMenu Padding="4" DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                        <MenuItem Header="Template" Command="{Binding DownloadTemplateCommand}"
+                                                  Visibility="{Binding CanDownloadSupplierTemplate, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                                        <MenuItem Header="Import" Command="{Binding ImportCsvCommand}"
+                                                  Visibility="{Binding CanImportSupplier, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                                        <MenuItem Header="Export" Command="{Binding ExportSuppliersCommand}"
+                                                  Visibility="{Binding CanExportSupplier, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                                    </ContextMenu>
+                                </Button.ContextMenu>
+                            </Button>
                         </StackPanel>
                     </DockPanel>
 
-                    <DataGrid Grid.Row="1" x:Name="SupplierGrid" MinWidth="700" MaxHeight="420" VerticalAlignment="Top" AutoGenerateColumns="False" CanUserAddRows="False"
+                    <ScrollViewer Grid.Row="1" x:Name="SupplierGridScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                    <DataGrid x:Name="SupplierGrid" MinWidth="700" Width="{Binding ViewportWidth, ElementName=SupplierGridScroll}" MaxHeight="420" VerticalAlignment="Top" AutoGenerateColumns="False" CanUserAddRows="False"
                               CanUserSortColumns="True"
                               HeadersVisibility="Column"
                               ItemsSource="{Binding PagedSuppliers}"
@@ -306,13 +320,13 @@
                               GridLinesVisibility="Horizontal"
                               HorizontalGridLinesBrush="#E5E7EB"
                               BorderBrush="#E5E7EB" BorderThickness="0"
-                               HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                               HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
                                EnableRowVirtualization="True" EnableColumnVirtualization="True"
                                FrozenColumnCount="0"
                               Style="{StaticResource AppDataGridStyle}">
                         <DataGrid.Resources>
                             <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource BasicTableHeaderStyle}">
-                                <Setter Property="Padding" Value="32,10"/>
+                                <Setter Property="Padding" Value="20,10"/>
                             </Style>
                         </DataGrid.Resources>
                         <DataGrid.RowStyle>
@@ -322,12 +336,12 @@
                         </DataGrid.RowStyle>
                         <DataGrid.CellStyle>
                             <Style TargetType="DataGridCell" BasedOn="{StaticResource AppDataGridCellStyle}">
-                                <Setter Property="Padding" Value="32,4"/>
+                                <Setter Property="Padding" Value="20,4"/>
                                 <Setter Property="FontSize" Value="12.5"/>
                             </Style>
                         </DataGrid.CellStyle>
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="ID" Width="80" MinWidth="70" IsReadOnly="True" Binding="{Binding Id}" SortMemberPath="Id">
+                            <DataGridTextColumn Header="ID" Width="90" MinWidth="90" IsReadOnly="True" Binding="{Binding Id}" SortMemberPath="Id">
                                 <DataGridTextColumn.ElementStyle>
                                     <Style TargetType="TextBlock" BasedOn="{StaticResource GridCellTextLeftStyle}"/>
                                 </DataGridTextColumn.ElementStyle>
@@ -377,7 +391,7 @@
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
-                            <DataGridTemplateColumn Header="Action" Width="80" MinWidth="70" CanUserSort="False">
+                            <DataGridTemplateColumn Header="Action" Width="90" MinWidth="80" CanUserSort="False">
                                 <DataGridTemplateColumn.HeaderStyle>
                                     <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource BasicTableHeaderCenterStyle}"/>
                                 </DataGridTemplateColumn.HeaderStyle>
@@ -401,6 +415,7 @@
                             </DataGridTemplateColumn>
                         </DataGrid.Columns>
                     </DataGrid>
+                    </ScrollViewer>
 
                     <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="False">
                         <TextBlock DockPanel.Dock="Left" Text="{Binding ShowingText, Mode=OneWay}" FontSize="12" Foreground="#374151" VerticalAlignment="Center" Margin="0,0,12,4"/>

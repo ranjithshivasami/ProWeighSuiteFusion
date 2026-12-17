@@ -5,13 +5,17 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
+using Microsoft.Win32;
 using ProWeighSuitePlatforms.Configuration;
 using ProWeighSuitePlatforms.Data;
+using ProWeighSuitePlatforms.Security;
 using ProWeighSuitePlatforms.Services;
 
 using ProWeighSuitePlatforms.Models;
@@ -23,6 +27,11 @@ namespace ProWeighSuitePlatforms.ViewModels
 
         private readonly AuditService _audit = new();
         private readonly string _username;
+        private readonly ICurrentUserContext? _main;
+
+        public bool CanImportSupplier => _main == null || HasPermission(_main.CurrentUser, Permission.ImportSupplier);
+        public bool CanDownloadSupplierTemplate => _main == null || HasPermission(_main.CurrentUser, Permission.DownloadSupplierTemplate);
+        public bool CanExportSupplier => _main == null || HasPermission(_main.CurrentUser, Permission.ExportSupplier);
 
         public ObservableCollection<FusionSupplier> Suppliers { get; } = new();
         public ObservableCollection<FusionSupplierStockRow> Rows { get; } = new();
@@ -213,10 +222,14 @@ namespace ProWeighSuitePlatforms.ViewModels
         public ICommand PrevPageCommand { get; }
         public ICommand NextPageCommand { get; }
         public ICommand GoToPageCommand { get; }
+        public ICommand ImportCsvCommand { get; }
+        public ICommand DownloadTemplateCommand { get; }
+        public ICommand ExportSuppliersCommand { get; }
 
-        public SupplierMasterViewModel(string username = "System")
+        public SupplierMasterViewModel(string username = "System", ICurrentUserContext? main = null)
         {
             _username = string.IsNullOrWhiteSpace(username) ? "System" : username;
+            _main = main;
             RefreshCommand = new ViewModels.RelayCommand(async _ => await LoadAsync());
             AddSupplierCommand = new ViewModels.RelayCommand(async _ => await AddOrUpdateSupplierAsync());
             ToggleFormCommand = new ViewModels.RelayCommand(_ => IsFormExpanded = !IsFormExpanded);
@@ -242,6 +255,9 @@ namespace ProWeighSuitePlatforms.ViewModels
                 if (param is int page && page >= 1 && page <= Math.Max(1, TotalPages) && page != CurrentPage)
                     CurrentPage = page;
             });
+            ImportCsvCommand = new ViewModels.RelayCommand(async _ => await ImportCsvAsync(), _ => CanImportSupplier);
+            DownloadTemplateCommand = new ViewModels.RelayCommand(_ => DownloadTemplate(), _ => CanDownloadSupplierTemplate);
+            ExportSuppliersCommand = new ViewModels.RelayCommand(async _ => await ExportCsvAsync(), _ => CanExportSupplier);
             _ = LoadAsync();
         }
 
@@ -617,6 +633,417 @@ namespace ProWeighSuitePlatforms.ViewModels
             var current = Suppliers.FirstOrDefault(s => s.Id == row.SupplierId);
             bool active = current?.IsActive ?? row.SupplierActive;
             await SetActiveAsync(row, !active);
+        }
+
+        // ===== CSV import / template / export (mirrors tub master) =====
+        // Template columns: Name,Location,Phone,Status. Export adds the generated
+        // Id so a round-trip can update by id; import accepts either layout.
+        public static string GetCsvTemplate()
+        {
+            return "Name,Location,Phone,Status\r\n" +
+                   "Sri Murugan Traders,Coimbatore,+919876543210,Active\r\n" +
+                   "Annai Suppliers,Madurai,+919812345678,Inactive\r\n";
+        }
+
+        private sealed record SupplierCsvRow(string Id, string Name, string Location, string Phone, bool IsActive, int RowNumber);
+
+        private void DownloadTemplate()
+        {
+            try
+            {
+                var dialog = new SaveFileDialog
+                {
+                    Title = "Download Supplier Template",
+                    Filter = "CSV Files (*.csv)|*.csv",
+                    FileName = "Supplier_Template.csv",
+                    DefaultExt = "csv"
+                };
+                if (dialog.ShowDialog() != true) return;
+                File.WriteAllText(dialog.FileName, GetCsvTemplate());
+                _ = _audit.LogCsvTemplateDownloadedAsync(_username, "Supplier", dialog.FileName);
+                MessageBox.Show(
+                    $"Template saved to:\n{dialog.FileName}\n\nFill in the columns and use 'Import' to import.\n\nNotes:\n  - Name: required, 3-50 characters, must be unique.\n  - Location: required, 3-50 characters.\n  - Phone: optional WhatsApp number with country code (e.g. +919876543210).\n  - Status: Active or Inactive (blank = Active).",
+                    "Template Downloaded",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Error saving template: {ex.Message}", "Error",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private async Task ExportCsvAsync()
+        {
+            try
+            {
+                if (!CanExportSupplier)
+                {
+                    await _audit.LogSecurityViolationAsync(_username, "Export suppliers CSV", "Insufficient permissions");
+                    MessageBox.Show("You do not have permission to export suppliers.", "Access Denied",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                var dialog = new SaveFileDialog
+                {
+                    Title = "Export Suppliers",
+                    Filter = "CSV Files (*.csv)|*.csv",
+                    FileName = $"Suppliers_{DateTime.Now:yyyyMMddHHmmss}.csv",
+                    DefaultExt = "csv"
+                };
+                if (dialog.ShowDialog() != true) return;
+
+                var suppliers = Suppliers
+                    .OrderBy(s => s.Id, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                var sb = new StringBuilder();
+                sb.AppendLine("Id,Name,Location,Phone,Status");
+                foreach (var s in suppliers)
+                {
+                    sb.AppendLine($"{EscapeCsv(s.Id)},{EscapeCsv(s.Name)},{EscapeCsv(s.Location)},{EscapeCsv(s.Phone)},{s.StatusText}");
+                }
+                File.WriteAllText(dialog.FileName, sb.ToString(), Encoding.UTF8);
+
+                await _audit.LogReportExportedAsync(_username, "Fusion Supplier Master (CSV)", suppliers.Count);
+                StatusText = $"Exported {suppliers.Count} supplier(s) to {Path.GetFileName(dialog.FileName)}.";
+                MessageBox.Show(
+                    $"Exported {suppliers.Count} supplier(s) to:\n{dialog.FileName}",
+                    "Export Successful",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                StatusText = $"Export failed: {ex.Message}";
+                await _audit.LogErrorAsync(_username, "Export Fusion suppliers CSV", ex);
+                MessageBox.Show($"Error exporting suppliers: {ex.Message}", "Error",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private async Task ImportCsvAsync()
+        {
+            try
+            {
+                if (!CanImportSupplier)
+                {
+                    await _audit.LogSecurityViolationAsync(_username, "Import suppliers CSV", "Insufficient permissions");
+                    MessageBox.Show("You do not have permission to import suppliers.", "Access Denied",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                var dialog = new OpenFileDialog
+                {
+                    Title = "Select Supplier CSV File",
+                    Filter = "CSV Files (*.csv)|*.csv",
+                    DefaultExt = "csv"
+                };
+                if (dialog.ShowDialog() != true) return;
+
+                string[] lines;
+                try
+                {
+                    lines = await File.ReadAllLinesAsync(dialog.FileName);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show($"Could not read file: {ex.Message}", "Import",
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                    return;
+                }
+
+                if (lines.Length < 2)
+                {
+                    MessageBox.Show("CSV file is empty or has no data rows.", "Import",
+                        MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+
+                var header = ParseCsvLine(lines[0]).Select(h => h.Trim()).ToList();
+                int FindColumn(params string[] names) =>
+                    header.FindIndex(h => names.Any(n => string.Equals(h, n, StringComparison.OrdinalIgnoreCase)));
+
+                var nameIdx = FindColumn("Name", "Supplier", "SupplierName");
+                if (nameIdx < 0)
+                {
+                    MessageBox.Show("Invalid CSV format. Expected header: Name,Location,Phone,Status (Id is optional).",
+                        "Import", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                var idIdx = FindColumn("Id", "SupplierId", "Code");
+                var locationIdx = FindColumn("Location");
+                var phoneIdx = FindColumn("Phone", "Mobile", "WhatsApp", "WhatsAppNo");
+                var statusIdx = FindColumn("Status", "Active");
+
+                var errors = new List<string>();
+                var rows = new List<SupplierCsvRow>();
+                var namesInFile = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var idsInFile = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                for (int i = 1; i < lines.Length; i++)
+                {
+                    var line = lines[i].Trim();
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    int rowNo = i + 1;
+                    var cols = ParseCsvLine(line);
+                    string At(int idx) => idx >= 0 && cols.Length > idx ? cols[idx].Trim() : string.Empty;
+
+                    var id = At(idIdx);
+                    var name = At(nameIdx);
+                    var location = At(locationIdx);
+                    var phone = At(phoneIdx);
+                    var statusText = At(statusIdx);
+
+                    if (string.IsNullOrWhiteSpace(name))
+                    {
+                        errors.Add($"Row {rowNo}: Supplier name is required.");
+                        continue;
+                    }
+                    if (name.Length < 3 || name.Length > 50)
+                    {
+                        errors.Add($"Row {rowNo}: Supplier name must be 3-50 characters.");
+                        continue;
+                    }
+                    if (string.IsNullOrWhiteSpace(location))
+                    {
+                        errors.Add($"Row {rowNo}: Location is required.");
+                        continue;
+                    }
+                    if (location.Length < 3 || location.Length > 50)
+                    {
+                        errors.Add($"Row {rowNo}: Location must be 3-50 characters.");
+                        continue;
+                    }
+                    var phoneError = ValidateWhatsAppNumber(phone);
+                    if (phoneError != null)
+                    {
+                        errors.Add($"Row {rowNo}: {phoneError}");
+                        continue;
+                    }
+
+                    bool isActive = true;
+                    if (!string.IsNullOrWhiteSpace(statusText))
+                    {
+                        if (statusText.Equals("Active", StringComparison.OrdinalIgnoreCase))
+                            isActive = true;
+                        else if (statusText.Equals("Inactive", StringComparison.OrdinalIgnoreCase))
+                            isActive = false;
+                        else
+                        {
+                            errors.Add($"Row {rowNo}: Status must be Active or Inactive.");
+                            continue;
+                        }
+                    }
+
+                    if (!namesInFile.Add(name))
+                    {
+                        errors.Add($"Row {rowNo}: Duplicate supplier name '{name}' within the file.");
+                        continue;
+                    }
+                    if (!string.IsNullOrWhiteSpace(id) && !idsInFile.Add(id))
+                    {
+                        errors.Add($"Row {rowNo}: Duplicate supplier id '{id}' within the file.");
+                        continue;
+                    }
+
+                    rows.Add(new SupplierCsvRow(id, name, location, phone, isActive, rowNo));
+                }
+
+                if (errors.Count > 0)
+                {
+                    Views.ScrollableMessageBox.Show(
+                        $"The following errors were found in the CSV file:\n\n{string.Join("\n", errors)}",
+                        "CSV Validation Errors",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                    return;
+                }
+
+                if (rows.Count == 0)
+                {
+                    MessageBox.Show("No valid rows found in the CSV file.", "Import",
+                        MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+
+                var existingById = Suppliers
+                    .Where(s => !string.IsNullOrWhiteSpace(s.Id))
+                    .ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
+                var existingByName = Suppliers
+                    .Where(s => !string.IsNullOrWhiteSpace(s.Name))
+                    .GroupBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+                FusionSupplier? FindExisting(SupplierCsvRow r)
+                {
+                    if (!string.IsNullOrWhiteSpace(r.Id) && existingById.TryGetValue(r.Id, out var byId))
+                        return byId;
+                    return existingByName.TryGetValue(r.Name, out var byName) ? byName : null;
+                }
+
+                // Renaming an existing supplier must not collide with another supplier's name.
+                var renameErrors = new List<string>();
+                foreach (var r in rows)
+                {
+                    var existing = FindExisting(r);
+                    if (existing == null) continue;
+                    if (existingByName.TryGetValue(r.Name, out var owner)
+                        && !string.Equals(owner.Id, existing.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        renameErrors.Add($"Row {r.RowNumber}: Supplier name '{r.Name}' already belongs to {owner.Id}.");
+                    }
+                }
+                if (renameErrors.Count > 0)
+                {
+                    Views.ScrollableMessageBox.Show(
+                        $"The following errors were found in the CSV file:\n\n{string.Join("\n", renameErrors)}",
+                        "CSV Validation Errors",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                    return;
+                }
+
+                var duplicates = rows.Where(r => FindExisting(r) != null).ToList();
+                var overrideIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (duplicates.Count > 0)
+                {
+                    var dupSummary = string.Join("\n", duplicates.Select(d => $"  Row {d.RowNumber}: {d.Name}"));
+                    var choice = Views.ScrollableMessageBox.Show(
+                        $"{duplicates.Count} supplier(s) already exist in the system:\n\n{dupSummary}\n\n" +
+                        "Click YES to override (update) the existing records.\n" +
+                        "Click NO to skip duplicates and only import new records.\n" +
+                        "Click CANCEL to abort the import.",
+                        "Duplicate Suppliers Found",
+                        MessageBoxButton.YesNoCancel,
+                        MessageBoxImage.Warning);
+                    if (choice == MessageBoxResult.Cancel) return;
+                    if (choice == MessageBoxResult.Yes)
+                    {
+                        foreach (var d in duplicates)
+                        {
+                            var existing = FindExisting(d);
+                            if (existing != null) overrideIds.Add(existing.Id);
+                        }
+                    }
+                }
+
+                var repo = new FusionRepository(AppConfigurationManager.GetDatabasePath());
+                int inserted = 0, updated = 0, skipped = 0;
+                foreach (var r in rows)
+                {
+                    var existing = FindExisting(r);
+                    try
+                    {
+                        if (existing != null)
+                        {
+                            if (!overrideIds.Contains(existing.Id))
+                            {
+                                skipped++;
+                                continue;
+                            }
+                            await repo.UpdateSupplierAsync(existing.Id, r.Name, r.Location, r.Phone);
+                            if (existing.IsActive != r.IsActive)
+                                await repo.SetSupplierActiveAsync(existing.Id, r.IsActive);
+                            updated++;
+                        }
+                        else
+                        {
+                            var newId = await repo.AddSupplierAsync(r.Name, r.Location, r.Phone, r.IsActive);
+                            var created = new FusionSupplier
+                            {
+                                Id = newId,
+                                Name = r.Name,
+                                Location = r.Location,
+                                Phone = r.Phone,
+                                IsActive = r.IsActive
+                            };
+                            existingById[newId] = created;
+                            existingByName[r.Name] = created;
+                            inserted++;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        errors.Add($"Row {r.RowNumber}: {ex.Message}");
+                    }
+                }
+
+                await LoadAsync();
+                await _audit.LogFusionEventAsync(_username, "Fusion_Supplier_Import",
+                    "FusionSupplier", null,
+                    $"Supplier CSV import: {inserted} inserted, {updated} updated, {skipped} skipped, {errors.Count} error(s).",
+                    AuditCategory.Material, errors.Count > 0 ? AuditSeverity.Warning : AuditSeverity.Info);
+
+                StatusText = $"CSV import: {inserted} inserted, {updated} updated, {skipped} skipped.";
+                if (errors.Count > 0)
+                {
+                    Views.ScrollableMessageBox.Show(
+                        $"Import finished with {errors.Count} error(s):\n\n{string.Join("\n", errors)}\n\nInserted: {inserted}\nUpdated: {updated}\nSkipped: {skipped}",
+                        "Import Completed With Errors",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                }
+                else
+                {
+                    Views.ScrollableMessageBox.Show(
+                        $"Import completed successfully!\n\n  Inserted : {inserted}\n  Updated  : {updated}\n  Skipped  : {skipped}",
+                        "Import Complete",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                }
+            }
+            catch (Exception ex)
+            {
+                StatusText = $"Import failed: {ex.Message}";
+                await _audit.LogErrorAsync(_username, "Import Fusion suppliers CSV", ex);
+                MessageBox.Show($"Error importing CSV: {ex.Message}", "Error",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private static string EscapeCsv(string? value)
+        {
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            if (value.Contains(',') || value.Contains('"') || value.Contains('\n'))
+                return "\"" + value.Replace("\"", "\"\"") + "\"";
+            return value;
+        }
+
+        private static string[] ParseCsvLine(string line)
+        {
+            var result = new List<string>();
+            bool inQuotes = false;
+            var current = new StringBuilder();
+            for (int i = 0; i < line.Length; i++)
+            {
+                char c = line[i];
+                if (c == '"')
+                {
+                    if (inQuotes && i + 1 < line.Length && line[i + 1] == '"')
+                    {
+                        current.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        inQuotes = !inQuotes;
+                    }
+                }
+                else if (c == ',' && !inQuotes)
+                {
+                    result.Add(current.ToString());
+                    current.Clear();
+                }
+                else
+                {
+                    current.Append(c);
+                }
+            }
+            result.Add(current.ToString());
+            return result.ToArray();
         }
 
         private void UpdatePagedData()

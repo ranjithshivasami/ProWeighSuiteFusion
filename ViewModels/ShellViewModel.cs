@@ -1143,16 +1143,16 @@ namespace ProWeighSuitePlatforms.ViewModels
                 return View(new FusionSettingsViewModel(CurrentUser?.Username ?? "System"), new FusionSettingsView());
 
             if (routeId.Equals("BayStatus", StringComparison.OrdinalIgnoreCase))
-                return View(new BayStatusViewModel(CurrentUser?.Username ?? "System"), new BayStatusView());
+                return View(new BayStatusViewModel(CurrentUser?.Username ?? "System", _main), new BayStatusView());
 
             if (routeId.Equals("SupplierMaster", StringComparison.OrdinalIgnoreCase))
-                return View(new SupplierMasterViewModel(CurrentUser?.Username ?? "System"), new SupplierMasterView());
+                return View(new SupplierMasterViewModel(CurrentUser?.Username ?? "System", _main), new SupplierMasterView());
 
             if (routeId.Equals("TubMaster", StringComparison.OrdinalIgnoreCase))
                 return View(new TubMasterViewModel(CurrentUser?.Username ?? "System"), new TubMasterView());
 
             if (routeId.Equals("InwardStock", StringComparison.OrdinalIgnoreCase))
-                return View(new InwardStockViewModel(CurrentUser?.Username ?? "System"), new InwardStockView());
+                return View(new InwardStockViewModel(CurrentUser?.Username ?? "System", _main), new InwardStockView());
 
             if (routeId.Equals("BatchLots", StringComparison.OrdinalIgnoreCase))
                 return View(new FusionBatchViewModel(CurrentUser?.Username ?? "System"), new FusionBatchView());

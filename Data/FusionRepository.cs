@@ -188,20 +188,32 @@ namespace ProWeighSuitePlatforms.Data
 
         public async Task AddSupplierAsync(string name, string location, string phone)
         {
+            await AddSupplierAsync(name, location, phone, true);
+        }
+
+        public async Task<string> AddSupplierAsync(string name, string location, string phone, bool isActive)
+        {
             var supplierName = (name ?? string.Empty).Trim();
             string id;
             await using (var conn = await OpenAsync())
             {
-                using var count = conn.CreateCommand();
-                count.CommandText = "SELECT COUNT(*) FROM fusion_suppliers";
-                var n = Convert.ToInt32(await count.ExecuteScalarAsync());
-                id = $"S{(n + 1):D3}";
+                var usedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                using (var ids = conn.CreateCommand())
+                {
+                    ids.CommandText = "SELECT id FROM fusion_suppliers";
+                    await using var reader = await ids.ExecuteReaderAsync();
+                    while (await reader.ReadAsync())
+                        if (!reader.IsDBNull(0)) usedIds.Add(reader.GetString(0));
+                }
+                int next = usedIds.Count + 1;
+                do { id = $"S{next++:D3}"; } while (usedIds.Contains(id));
                 using var cmd = conn.CreateCommand();
-                cmd.CommandText = "INSERT INTO fusion_suppliers (id, name, location, phone, is_active) VALUES ($id,$n,$l,$p,1)";
+                cmd.CommandText = "INSERT INTO fusion_suppliers (id, name, location, phone, is_active) VALUES ($id,$n,$l,$p,$a)";
                 cmd.Parameters.AddWithValue("$id", id);
                 cmd.Parameters.AddWithValue("$n", supplierName);
                 cmd.Parameters.AddWithValue("$l", location ?? string.Empty);
                 cmd.Parameters.AddWithValue("$p", phone ?? string.Empty);
+                cmd.Parameters.AddWithValue("$a", isActive ? 1 : 0);
                 await cmd.ExecuteNonQueryAsync();
             }
             // Mirror into the shared suppliers table so fusion_transactions /
@@ -212,6 +224,7 @@ namespace ProWeighSuitePlatforms.Data
                 try { await EnsureSharedSupplierAsync(id, supplierName); }
                 catch { /* mirror is best-effort; weigh-time resolution retries */ }
             }
+            return id;
         }
 
         public async Task SetSupplierActiveAsync(string id, bool active)

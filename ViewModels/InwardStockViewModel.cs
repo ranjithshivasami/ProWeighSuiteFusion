@@ -6,10 +6,15 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Linq;
+using System.IO;
+using System.Text;
 using System.Threading.Tasks;
+using System.Windows;
 using System.Windows.Input;
+using Microsoft.Win32;
 using ProWeighSuitePlatforms.Configuration;
 using ProWeighSuitePlatforms.Data;
+using ProWeighSuitePlatforms.Security;
 using ProWeighSuitePlatforms.Services;
 
 using ProWeighSuitePlatforms.Models;
@@ -21,6 +26,11 @@ namespace ProWeighSuitePlatforms.ViewModels
 
         private readonly AuditService _audit = new();
         private readonly string _username;
+        private readonly ICurrentUserContext? _main;
+
+        public bool CanImportInward => _main == null || HasPermission(_main.CurrentUser, Permission.ImportInward);
+        public bool CanDownloadInwardTemplate => _main == null || HasPermission(_main.CurrentUser, Permission.DownloadInwardTemplate);
+        public bool CanExportInward => _main == null || HasPermission(_main.CurrentUser, Permission.ExportInward);
 
         public ObservableCollection<string> SupplierNames { get; } = new();
         public ObservableCollection<string> MaterialNames { get; } = new();
@@ -125,7 +135,7 @@ namespace ProWeighSuitePlatforms.ViewModels
 
         private string _ticketNo = string.Empty;
         public string TicketNo { get => _ticketNo; set { if (SetProperty(ref _ticketNo, value)) ValidateTicketNo(); } }
-        private DateTime? _inwardDate = DateTime.Today;
+        private DateTime? _inwardDate;
         public DateTime? InwardDate { get => _inwardDate; set { if (SetProperty(ref _inwardDate, value)) { ValidateInwardDate(); Recalc(); } } }
         private string _supplierName = string.Empty;
         public string SupplierName
@@ -252,10 +262,14 @@ namespace ProWeighSuitePlatforms.ViewModels
         public ICommand PrevPageCommand { get; }
         public ICommand NextPageCommand { get; }
         public ICommand GoToPageCommand { get; }
+        public ICommand ImportCsvCommand { get; }
+        public ICommand DownloadTemplateCommand { get; }
+        public ICommand ExportInwardsCommand { get; }
 
-        public InwardStockViewModel(string username = "System")
+        public InwardStockViewModel(string username = "System", ICurrentUserContext? main = null)
         {
             _username = string.IsNullOrWhiteSpace(username) ? "System" : username;
+            _main = main;
             RefreshCommand = new ViewModels.RelayCommand(async _ => await LoadAsync());
             SaveCommand = new ViewModels.RelayCommand(async _ => await AddOrUpdateAsync());
             ToggleFormCommand = new ViewModels.RelayCommand(_ => IsFormExpanded = !IsFormExpanded);
@@ -267,6 +281,9 @@ namespace ProWeighSuitePlatforms.ViewModels
                 if (param is int page && page >= 1 && page <= Math.Max(1, TotalPages) && page != CurrentPage)
                     CurrentPage = page;
             });
+            ImportCsvCommand = new ViewModels.RelayCommand(async _ => await ImportCsvAsync(), _ => CanImportInward);
+            DownloadTemplateCommand = new ViewModels.RelayCommand(_ => DownloadTemplate(), _ => CanDownloadInwardTemplate);
+            ExportInwardsCommand = new ViewModels.RelayCommand(async _ => await ExportCsvAsync(), _ => CanExportInward);
             _ = LoadAsync();
         }
 
@@ -484,8 +501,7 @@ namespace ProWeighSuitePlatforms.ViewModels
                 foreach (var n in active) SupplierNames.Add(n);
                 if (!string.IsNullOrEmpty(SupplierName) && !active.Contains(SupplierName))
                     SupplierName = string.Empty;
-                if (string.IsNullOrEmpty(SupplierName) && active.Count > 0)
-                    SupplierName = active[0];
+                // No default supplier is pre-filled: the operator must choose one explicitly.
 
                 // Bay dropdown shows active bays only (same rule as suppliers).
                 var bays = await repo.GetBaysAsync();
@@ -506,8 +522,7 @@ namespace ProWeighSuitePlatforms.ViewModels
                 foreach (var n in names) MaterialNames.Add(n);
                 if (!string.IsNullOrEmpty(MaterialName) && !_materialShelf.ContainsKey(MaterialName))
                     MaterialName = string.Empty;
-                if (string.IsNullOrEmpty(MaterialName) && names.Count > 0)
-                    MaterialName = names[0];
+                // No default material is pre-filled: the operator must choose one explicitly.
 
                 _nextGrn = await repo.GetInwardSequenceAsync();
 
@@ -741,6 +756,454 @@ namespace ProWeighSuitePlatforms.ViewModels
         {
             public int Number { get; set; }
             public bool IsCurrent { get; set; }
+        }
+
+        // ===== CSV import / template / export (mirrors supplier master) =====
+        // Template columns: TicketNo,InwardDate,Supplier,Bay,Material,ShelfLifeDays,WeightKg,CoconutCount
+        // Export adds GrnNo first (auto-generated; import accepts it or leaves blank).
+        public static string GetCsvTemplate()
+        {
+            return "TicketNo,InwardDate,Supplier,Bay,Material,ShelfLifeDays,WeightKg,CoconutCount\r\n" +
+                   "TICKET-001,2026-01-05,Sri Murugan Traders,BAY-01,Coconuts,10,1000,1200\r\n" +
+                   "TICKET-002,2026-01-06,Annai Suppliers,BAY-02,Coconuts,7,800,960\r\n";
+        }
+
+        private sealed record InwardCsvRow(string GrnNo, string TicketNo, string InwardDate, string Supplier, string Bay, string Material, int ShelfLifeDays, double WeightKg, long CoconutCount, int RowNumber);
+
+        private void DownloadTemplate()
+        {
+            try
+            {
+                if (!CanDownloadInwardTemplate)
+                {
+                    _ = _audit.LogSecurityViolationAsync(_username, "Download inward template", "Insufficient permissions");
+                    MessageBox.Show("You do not have permission to download the inward template.", "Access Denied",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                var dialog = new SaveFileDialog
+                {
+                    Title = "Download Inward Template",
+                    Filter = "CSV Files (*.csv)|*.csv",
+                    FileName = "InwardEntry_Template.csv",
+                    DefaultExt = "csv"
+                };
+                if (dialog.ShowDialog() != true) return;
+                File.WriteAllText(dialog.FileName, GetCsvTemplate());
+                _ = _audit.LogCsvTemplateDownloadedAsync(_username, "Inward", dialog.FileName);
+                MessageBox.Show(
+                    $"Template saved to:\n{dialog.FileName}\n\nFill in the columns and use 'Import' to import.\n\nNotes:\n  - Ticket no: required, unique, max 30 characters.\n  - Inward date: required, yyyy-MM-dd, not in the future.\n  - Supplier / Bay / Material: required, must match an active master record.\n  - Shelf life: whole number greater than 0.\n  - Weight (kg) and Coconut count: required, greater than 0.\n  - GRN: optional (auto-generated if blank).",
+                    "Template Downloaded",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Error saving template: {ex.Message}", "Error",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private async Task ExportCsvAsync()
+        {
+            try
+            {
+                if (!CanExportInward)
+                {
+                    await _audit.LogSecurityViolationAsync(_username, "Export inward CSV", "Insufficient permissions");
+                    MessageBox.Show("You do not have permission to export inward entries.", "Access Denied",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                var dialog = new SaveFileDialog
+                {
+                    Title = "Export Inward Entries",
+                    Filter = "CSV Files (*.csv)|*.csv",
+                    FileName = $"InwardEntries_{DateTime.Now:yyyyMMddHHmmss}.csv",
+                    DefaultExt = "csv"
+                };
+                if (dialog.ShowDialog() != true) return;
+
+                var rows = Rows.OrderBy(r => r.GrnNo, StringComparer.OrdinalIgnoreCase).ToList();
+                var sb = new StringBuilder();
+                sb.AppendLine("GrnNo,TicketNo,InwardDate,Supplier,Bay,Material,ShelfLifeDays,WeightKg,CoconutCount");
+                foreach (var r in rows)
+                {
+                    sb.AppendLine($"{EscapeCsv(r.GrnNo)},{EscapeCsv(r.TicketNo)},{EscapeCsv(r.InwardDate)},{EscapeCsv(r.SupplierName)},{EscapeCsv(r.BayId)},{EscapeCsv(r.MaterialName)},{r.ShelfLifeDays},{r.WeightKg.ToString("0.###", CultureInfo.InvariantCulture)},{r.CoconutCount.ToString("0", CultureInfo.InvariantCulture)}");
+                }
+                File.WriteAllText(dialog.FileName, sb.ToString(), Encoding.UTF8);
+
+                await _audit.LogReportExportedAsync(_username, "Fusion Inward (CSV)", rows.Count);
+                StatusText = $"Exported {rows.Count} inward record(s) to {Path.GetFileName(dialog.FileName)}.";
+                MessageBox.Show(
+                    $"Exported {rows.Count} inward record(s) to:\n{dialog.FileName}",
+                    "Export Successful",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                StatusText = $"Export failed: {ex.Message}";
+                await _audit.LogErrorAsync(_username, "Export Fusion inward CSV", ex);
+                MessageBox.Show($"Error exporting inward entries: {ex.Message}", "Error",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private async Task ImportCsvAsync()
+        {
+            try
+            {
+                if (!CanImportInward)
+                {
+                    await _audit.LogSecurityViolationAsync(_username, "Import inward CSV", "Insufficient permissions");
+                    MessageBox.Show("You do not have permission to import inward entries.", "Access Denied",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                var dialog = new OpenFileDialog
+                {
+                    Title = "Select Inward CSV File",
+                    Filter = "CSV Files (*.csv)|*.csv",
+                    DefaultExt = "csv"
+                };
+                if (dialog.ShowDialog() != true) return;
+
+                string[] lines;
+                try
+                {
+                    lines = await File.ReadAllLinesAsync(dialog.FileName);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show($"Could not read file: {ex.Message}", "Import",
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                    return;
+                }
+
+                if (lines.Length < 2)
+                {
+                    MessageBox.Show("CSV file is empty or has no data rows.", "Import",
+                        MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+
+                var header = ParseCsvLine(lines[0]).Select(h => h.Trim()).ToList();
+                int FindColumn(params string[] names) =>
+                    header.FindIndex(h => names.Any(n => string.Equals(h, n, StringComparison.OrdinalIgnoreCase)));
+
+                var grnIdx = FindColumn("GrnNo", "Grn", "GRN");
+                var ticketIdx = FindColumn("TicketNo", "Ticket", "TicketNo");
+                var dateIdx = FindColumn("InwardDate", "Date", "Inward Date");
+                var supplierIdx = FindColumn("Supplier", "SupplierName");
+                var bayIdx = FindColumn("Bay", "BayId");
+                var materialIdx = FindColumn("Material", "MaterialName");
+                var shelfIdx = FindColumn("ShelfLifeDays", "ShelfLife", "Shelf Life");
+                var weightIdx = FindColumn("WeightKg", "Weight", "WeightKg");
+                var countIdx = FindColumn("CoconutCount", "Coconut", "Count", "Nuts");
+
+                if (ticketIdx < 0 || dateIdx < 0 || supplierIdx < 0 || bayIdx < 0 || materialIdx < 0
+                    || shelfIdx < 0 || weightIdx < 0 || countIdx < 0)
+                {
+                    MessageBox.Show("Invalid CSV format. Expected header: TicketNo,InwardDate,Supplier,Bay,Material,ShelfLifeDays,WeightKg,CoconutCount (GRN optional).",
+                        "Import", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                var errors = new List<string>();
+                var rows = new List<InwardCsvRow>();
+                var ticketsInFile = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var grnsInFile = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                for (int i = 1; i < lines.Length; i++)
+                {
+                    var line = lines[i].Trim();
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    int rowNo = i + 1;
+                    var cols = ParseCsvLine(line);
+                    string At(int idx) => idx >= 0 && cols.Length > idx ? cols[idx].Trim() : string.Empty;
+
+                    var grn = At(grnIdx);
+                    var ticket = At(ticketIdx);
+                    var inwardDate = At(dateIdx);
+                    var supplier = At(supplierIdx);
+                    var bay = At(bayIdx);
+                    var material = At(materialIdx);
+                    var shelfText = At(shelfIdx);
+                    var weightText = At(weightIdx);
+                    var countText = At(countIdx);
+
+                    if (!DateTime.TryParseExact(inwardDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                    {
+                        errors.Add($"Row {rowNo}: Inward date is required (yyyy-MM-dd).");
+                        continue;
+                    }
+                    if (parsedDate.Date > DateTime.Today)
+                    {
+                        errors.Add($"Row {rowNo}: Inward date cannot be in the future.");
+                        continue;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(ticket))
+                    {
+                        errors.Add($"Row {rowNo}: Ticket no is required.");
+                        continue;
+                    }
+                    if (ticket.Length > 30)
+                    {
+                        errors.Add($"Row {rowNo}: Ticket no must not exceed 30 characters.");
+                        continue;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(supplier))
+                    {
+                        errors.Add($"Row {rowNo}: Supplier is required.");
+                        continue;
+                    }
+                    if (string.IsNullOrWhiteSpace(bay))
+                    {
+                        errors.Add($"Row {rowNo}: Bay is required.");
+                        continue;
+                    }
+                    if (string.IsNullOrWhiteSpace(material))
+                    {
+                        errors.Add($"Row {rowNo}: Material is required.");
+                        continue;
+                    }
+
+                    if (!int.TryParse(shelfText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var shelfLife) || shelfLife <= 0)
+                    {
+                        errors.Add($"Row {rowNo}: Shelf life must be a whole number greater than 0.");
+                        continue;
+                    }
+                    if (!TryParsePositive(weightText, out var weightKg))
+                    {
+                        errors.Add($"Row {rowNo}: Weight must be a positive number.");
+                        continue;
+                    }
+                    if (!TryParseCount(countText, out var coconutCount))
+                    {
+                        errors.Add($"Row {rowNo}: Coconut count must be a whole number greater than 0.");
+                        continue;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(grn))
+                    {
+                        if (!grnsInFile.Add(grn))
+                        {
+                            errors.Add($"Row {rowNo}: Duplicate GRN '{grn}' within the file.");
+                            continue;
+                        }
+                    }
+
+                    if (!ticketsInFile.Add(ticket))
+                    {
+                        errors.Add($"Row {rowNo}: Duplicate ticket no '{ticket}' within the file.");
+                        continue;
+                    }
+
+                    rows.Add(new InwardCsvRow(grn, ticket, inwardDate, supplier, bay, material, shelfLife, weightKg, coconutCount, rowNo));
+                }
+
+                if (errors.Count > 0)
+                {
+                    Views.ScrollableMessageBox.Show(
+                        $"The following errors were found in the CSV file:\n\n{string.Join("\n", errors)}",
+                        "CSV Validation Errors",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                    return;
+                }
+
+                if (rows.Count == 0)
+                {
+                    MessageBox.Show("No valid rows found in the CSV file.", "Import",
+                        MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+
+                // Cross-check master data + existing inward records.
+                var repo = new FusionRepository(AppConfigurationManager.GetDatabasePath());
+                var activeSuppliers = (await repo.GetSuppliersAsync())
+                    .Where(s => s.IsActive)
+                    .Select(s => s.Name)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var activeBays = (await repo.GetBaysAsync())
+                    .Where(b => b.IsActive && !string.IsNullOrWhiteSpace(b.BayId))
+                    .Select(b => b.BayId.Trim())
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var activeMaterials = (await repo.GetActiveMaterialsAsync())
+                    .Select(m => m.Name)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                var existingInward = await repo.GetInwardAsync(2000);
+                var existingByTicket = existingInward
+                    .Where(g => !string.IsNullOrWhiteSpace(g.TicketNo))
+                    .GroupBy(g => g.TicketNo.Trim(), StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+                var masterErrors = new List<string>();
+                foreach (var r in rows)
+                {
+                    if (!activeSuppliers.Contains(r.Supplier))
+                        masterErrors.Add($"Row {r.RowNumber}: Supplier '{r.Supplier}' is not an active supplier.");
+                    if (!activeBays.Contains(r.Bay))
+                        masterErrors.Add($"Row {r.RowNumber}: Bay '{r.Bay}' is not an active bay.");
+                    if (!activeMaterials.Contains(r.Material))
+                        masterErrors.Add($"Row {r.RowNumber}: Material '{r.Material}' is not an active material.");
+                }
+                if (masterErrors.Count > 0)
+                {
+                    Views.ScrollableMessageBox.Show(
+                        $"The following errors were found in the CSV file:\n\n{string.Join("\n", masterErrors)}",
+                        "CSV Validation Errors",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                    return;
+                }
+
+                var duplicates = rows.Where(r => existingByTicket.ContainsKey(r.TicketNo)).ToList();
+                var overrideTickets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (duplicates.Count > 0)
+                {
+                    var dupSummary = string.Join("\n", duplicates.Select(d => $"  Row {d.RowNumber}: Ticket {d.TicketNo}"));
+                    var choice = Views.ScrollableMessageBox.Show(
+                        $"{duplicates.Count} inward record(s) already exist (matched by ticket no):\n\n{dupSummary}\n\n" +
+                        "Click YES to override (update) the existing records.\n" +
+                        "Click NO to skip duplicates and only import new records.\n" +
+                        "Click CANCEL to abort the import.",
+                        "Duplicate Inward Records Found",
+                        MessageBoxButton.YesNoCancel,
+                        MessageBoxImage.Warning);
+                    if (choice == MessageBoxResult.Cancel) return;
+                    if (choice == MessageBoxResult.Yes)
+                        foreach (var d in duplicates)
+                            overrideTickets.Add(d.TicketNo);
+                }
+
+                int inserted = 0, updated = 0, skipped = 0;
+                foreach (var r in rows)
+                {
+                    var existing = existingByTicket.TryGetValue(r.TicketNo, out var existingRow) ? existingRow : null;
+                    try
+                    {
+                        var supplierId = await repo.ResolveSupplierIdByNameAsync(r.Supplier);
+                        var receivedAt = $"{r.InwardDate} 00:00:00";
+                        var inward = new Models.FusionInward
+                        {
+                            GrnNo = string.IsNullOrWhiteSpace(r.GrnNo) ? await repo.GetNextInwardGrnAsync() : r.GrnNo,
+                            SupplierId = supplierId,
+                            SupplierName = r.Supplier,
+                            TicketNo = r.TicketNo,
+                            InwardDate = r.InwardDate,
+                            ReceivedAt = receivedAt,
+                            BayId = r.Bay,
+                            MaterialName = r.Material,
+                            ShelfLifeDays = r.ShelfLifeDays,
+                            WeightKg = r.WeightKg,
+                            CoconutCount = r.CoconutCount,
+                        };
+                        if (existing != null)
+                        {
+                            if (!overrideTickets.Contains(r.TicketNo))
+                            {
+                                skipped++;
+                                continue;
+                            }
+                            inward.GrnNo = existing.GrnNo;
+                            inward.SupplierId = existing.SupplierId;
+                            await repo.UpdateInwardFullAsync(inward);
+                            updated++;
+                        }
+                        else
+                        {
+                            await repo.AddInwardFullAsync(inward);
+                            existingByTicket[r.TicketNo] = inward;
+                            inserted++;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        errors.Add($"Row {r.RowNumber}: {ex.Message}");
+                    }
+                }
+
+                await LoadAsync();
+                await _audit.LogFusionEventAsync(_username, "Fusion_Inward_Import",
+                    "FusionInward", null,
+                    $"Inward CSV import: {inserted} inserted, {updated} updated, {skipped} skipped, {errors.Count} error(s).",
+                    AuditCategory.Transaction, errors.Count > 0 ? AuditSeverity.Warning : AuditSeverity.Info);
+
+                StatusText = $"CSV import: {inserted} inserted, {updated} updated, {skipped} skipped.";
+                if (errors.Count > 0)
+                {
+                    Views.ScrollableMessageBox.Show(
+                        $"Import finished with {errors.Count} error(s):\n\n{string.Join("\n", errors)}\n\nInserted: {inserted}\nUpdated: {updated}\nSkipped: {skipped}",
+                        "Import Completed With Errors",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                }
+                else
+                {
+                    Views.ScrollableMessageBox.Show(
+                        $"Import completed successfully!\n\n  Inserted : {inserted}\n  Updated  : {updated}\n  Skipped  : {skipped}",
+                        "Import Complete",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                }
+            }
+            catch (Exception ex)
+            {
+                StatusText = $"Import failed: {ex.Message}";
+                await _audit.LogErrorAsync(_username, "Import Fusion inward CSV", ex);
+                MessageBox.Show($"Error importing CSV: {ex.Message}", "Error",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private static string EscapeCsv(string? value)
+        {
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            if (value.Contains(',') || value.Contains('"') || value.Contains('\n'))
+                return "\"" + value.Replace("\"", "\"\"") + "\"";
+            return value;
+        }
+
+        private static string[] ParseCsvLine(string line)
+        {
+            var result = new List<string>();
+            bool inQuotes = false;
+            var current = new StringBuilder();
+            for (int i = 0; i < line.Length; i++)
+            {
+                char c = line[i];
+                if (c == '"')
+                {
+                    if (inQuotes && i + 1 < line.Length && line[i + 1] == '"')
+                    {
+                        current.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        inQuotes = !inQuotes;
+                    }
+                }
+                else if (c == ',' && !inQuotes)
+                {
+                    result.Add(current.ToString());
+                    current.Clear();
+                }
+                else
+                {
+                    current.Append(c);
+                }
+            }
+            result.Add(current.ToString());
+            return result.ToArray();
         }
     }
 }

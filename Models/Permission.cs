@@ -107,6 +107,16 @@ namespace ProWeighSuitePlatforms.Models
         ViewBatchLots,
         ViewBatchStatus,
         ViewLiveView,
-        ViewFusionReports
+        ViewFusionReports,
+
+        // Bay status CSV actions (appended to keep persisted enum values stable)
+        ImportBayStatus,
+        DownloadBayStatusTemplate,
+        ExportBayStatus,
+
+        // Inward entry CSV actions (appended to keep persisted enum values stable)
+        ImportInward,
+        DownloadInwardTemplate,
+        ExportInward
     }
 }

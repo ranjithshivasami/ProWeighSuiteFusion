@@ -5,12 +5,16 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Input;
 using System.Windows;
+using Microsoft.Win32;
 using ProWeighSuitePlatforms.Configuration;
 using ProWeighSuitePlatforms.Data;
+using ProWeighSuitePlatforms.Security;
 using ProWeighSuitePlatforms.Services;
 
 using ProWeighSuitePlatforms.Models;
@@ -37,6 +41,11 @@ namespace ProWeighSuitePlatforms.ViewModels
     {
         private readonly AuditService _audit = new();
         private readonly string _username;
+        private readonly ICurrentUserContext? _main;
+
+        public bool CanImportBay => _main == null || HasPermission(_main.CurrentUser, Permission.ImportBayStatus);
+        public bool CanDownloadBayTemplate => _main == null || HasPermission(_main.CurrentUser, Permission.DownloadBayStatusTemplate);
+        public bool CanExportBay => _main == null || HasPermission(_main.CurrentUser, Permission.ExportBayStatus);
         public string Title => "Bay status";
 
         // Bay at or above this occupancy % counts as nearly full (full = 100%+).
@@ -127,10 +136,14 @@ namespace ProWeighSuitePlatforms.ViewModels
         public ICommand ToggleFormCommand { get; }
         public ICommand BeginEditCommand { get; }
         public ICommand CancelEditCommand { get; }
+        public ICommand ImportCsvCommand { get; }
+        public ICommand DownloadTemplateCommand { get; }
+        public ICommand ExportBaysCommand { get; }
 
-        public BayStatusViewModel(string username = "System")
+        public BayStatusViewModel(string username = "System", ICurrentUserContext? main = null)
         {
             _username = string.IsNullOrWhiteSpace(username) ? "System" : username;
+            _main = main;
             RefreshCommand = new ViewModels.RelayCommand(async _ => await LoadAsync());
             AddBayCommand = new ViewModels.RelayCommand(async _ => await AddOrUpdateBayAsync());
             ToggleFormCommand = new ViewModels.RelayCommand(_ => IsFormExpanded = !IsFormExpanded);
@@ -143,6 +156,9 @@ namespace ProWeighSuitePlatforms.ViewModels
                 if (p is BayStatusRow r) BeginEdit(r);
             });
             CancelEditCommand = new ViewModels.RelayCommand(_ => CancelEdit());
+            ImportCsvCommand = new ViewModels.RelayCommand(async _ => await ImportCsvAsync(), _ => CanImportBay);
+            DownloadTemplateCommand = new ViewModels.RelayCommand(_ => DownloadTemplate(), _ => CanDownloadBayTemplate);
+            ExportBaysCommand = new ViewModels.RelayCommand(async _ => await ExportCsvAsync(), _ => CanExportBay);
             _ = LoadAsync();
         }
 
@@ -456,6 +472,376 @@ namespace ProWeighSuitePlatforms.ViewModels
                 StatusText = $"Save failed: {ex.Message}";
                 await _audit.LogErrorAsync(_username, "Update Fusion bay", ex);
             }
+        }
+
+        // ===== CSV import / template / export (mirrors supplier master) =====
+        // Columns: BayId,MaxCapacityNuts,Status
+        public static string GetCsvTemplate()
+        {
+            return "BayId,MaxCapacityNuts,Status\r\n" +
+                   "BAY-01,250000,Active\r\n" +
+                   "BAY-02,100000,Inactive\r\n";
+        }
+
+        private sealed record BayCsvRow(string BayId, double MaxCapacityNuts, bool IsActive, int RowNumber);
+
+        private static bool TryParseCapacity(string? text, out double capacity)
+        {
+            var trimmed = (text ?? string.Empty).Trim();
+            if (double.TryParse(trimmed, NumberStyles.Number, CultureInfo.CurrentCulture, out capacity)
+                || double.TryParse(trimmed, NumberStyles.Number, CultureInfo.InvariantCulture, out capacity))
+                return true;
+            capacity = 0;
+            return false;
+        }
+
+        private void DownloadTemplate()
+        {
+            try
+            {
+                if (!CanDownloadBayTemplate)
+                {
+                    _ = _audit.LogSecurityViolationAsync(_username, "Download bay template", "Insufficient permissions");
+                    MessageBox.Show("You do not have permission to download the bay template.", "Access Denied",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                var dialog = new SaveFileDialog
+                {
+                    Title = "Download Bay Template",
+                    Filter = "CSV Files (*.csv)|*.csv",
+                    FileName = "BayStatus_Template.csv",
+                    DefaultExt = "csv"
+                };
+                if (dialog.ShowDialog() != true) return;
+                File.WriteAllText(dialog.FileName, GetCsvTemplate());
+                _ = _audit.LogCsvTemplateDownloadedAsync(_username, "Bay", dialog.FileName);
+                MessageBox.Show(
+                    $"Template saved to:\n{dialog.FileName}\n\nFill in the columns and use 'Import' to import.\n\nNotes:\n  - BayId: required, 3-50 characters, must be unique.\n  - MaxCapacityNuts: required, positive number greater than 0.\n  - Status: Active or Inactive (blank = Active).",
+                    "Template Downloaded",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Error saving template: {ex.Message}", "Error",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private async Task ExportCsvAsync()
+        {
+            try
+            {
+                if (!CanExportBay)
+                {
+                    await _audit.LogSecurityViolationAsync(_username, "Export bays CSV", "Insufficient permissions");
+                    MessageBox.Show("You do not have permission to export bays.", "Access Denied",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                var dialog = new SaveFileDialog
+                {
+                    Title = "Export Bays",
+                    Filter = "CSV Files (*.csv)|*.csv",
+                    FileName = $"BayStatus_{DateTime.Now:yyyyMMddHHmmss}.csv",
+                    DefaultExt = "csv"
+                };
+                if (dialog.ShowDialog() != true) return;
+
+                var bays = Rows.OrderBy(r => r.BayId, StringComparer.OrdinalIgnoreCase).ToList();
+                var sb = new StringBuilder();
+                sb.AppendLine("BayId,MaxCapacityNuts,Status");
+                foreach (var b in bays)
+                {
+                    sb.AppendLine($"{EscapeCsv(b.BayId)},{b.MaxCapacityNuts.ToString("0.###", CultureInfo.InvariantCulture)},{b.ActiveText}");
+                }
+                File.WriteAllText(dialog.FileName, sb.ToString(), Encoding.UTF8);
+
+                await _audit.LogReportExportedAsync(_username, "Fusion Bay Status (CSV)", bays.Count);
+                StatusText = $"Exported {bays.Count} bay(s) to {Path.GetFileName(dialog.FileName)}.";
+                MessageBox.Show(
+                    $"Exported {bays.Count} bay(s) to:\n{dialog.FileName}",
+                    "Export Successful",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                StatusText = $"Export failed: {ex.Message}";
+                await _audit.LogErrorAsync(_username, "Export Fusion bays CSV", ex);
+                MessageBox.Show($"Error exporting bays: {ex.Message}", "Error",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private async Task ImportCsvAsync()
+        {
+            try
+            {
+                if (!CanImportBay)
+                {
+                    await _audit.LogSecurityViolationAsync(_username, "Import bays CSV", "Insufficient permissions");
+                    MessageBox.Show("You do not have permission to import bays.", "Access Denied",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                var dialog = new OpenFileDialog
+                {
+                    Title = "Select Bay CSV File",
+                    Filter = "CSV Files (*.csv)|*.csv",
+                    DefaultExt = "csv"
+                };
+                if (dialog.ShowDialog() != true) return;
+
+                string[] lines;
+                try
+                {
+                    lines = await File.ReadAllLinesAsync(dialog.FileName);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show($"Could not read file: {ex.Message}", "Import",
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                    return;
+                }
+
+                if (lines.Length < 2)
+                {
+                    MessageBox.Show("CSV file is empty or has no data rows.", "Import",
+                        MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+
+                var header = ParseCsvLine(lines[0]).Select(h => h.Trim()).ToList();
+                int FindColumn(params string[] names) =>
+                    header.FindIndex(h => names.Any(n => string.Equals(h, n, StringComparison.OrdinalIgnoreCase)));
+
+                var bayIdIdx = FindColumn("BayId", "Bay", "Id", "BayName");
+                var capIdx = FindColumn("MaxCapacityNuts", "MaxCapacity", "Capacity", "CapacityNuts");
+                var statusIdx = FindColumn("Status", "Active");
+                if (bayIdIdx < 0 || capIdx < 0)
+                {
+                    MessageBox.Show("Invalid CSV format. Expected header: BayId,MaxCapacityNuts,Status",
+                        "Import", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                var errors = new List<string>();
+                var rows = new List<BayCsvRow>();
+                var idsInFile = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                for (int i = 1; i < lines.Length; i++)
+                {
+                    var line = lines[i].Trim();
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    int rowNo = i + 1;
+                    var cols = ParseCsvLine(line);
+                    string At(int idx) => idx >= 0 && cols.Length > idx ? cols[idx].Trim() : string.Empty;
+
+                    var bayId = At(bayIdIdx);
+                    var capText = At(capIdx);
+                    var statusText = At(statusIdx);
+
+                    if (string.IsNullOrWhiteSpace(bayId))
+                    {
+                        errors.Add($"Row {rowNo}: Bay is required.");
+                        continue;
+                    }
+                    if (bayId.Length < 3)
+                    {
+                        errors.Add($"Row {rowNo}: Bay must be at least 3 characters.");
+                        continue;
+                    }
+                    if (bayId.Length > 50)
+                    {
+                        errors.Add($"Row {rowNo}: Bay must not exceed 50 characters.");
+                        continue;
+                    }
+                    if (string.IsNullOrWhiteSpace(capText))
+                    {
+                        errors.Add($"Row {rowNo}: Max capacity is required.");
+                        continue;
+                    }
+                    if (!TryParseCapacity(capText, out var cap) || cap <= 0)
+                    {
+                        errors.Add($"Row {rowNo}: Max capacity must be a positive number.");
+                        continue;
+                    }
+
+                    bool isActive = true;
+                    if (!string.IsNullOrWhiteSpace(statusText))
+                    {
+                        if (statusText.Equals("Active", StringComparison.OrdinalIgnoreCase))
+                            isActive = true;
+                        else if (statusText.Equals("Inactive", StringComparison.OrdinalIgnoreCase))
+                            isActive = false;
+                        else
+                        {
+                            errors.Add($"Row {rowNo}: Status must be Active or Inactive.");
+                            continue;
+                        }
+                    }
+
+                    if (!idsInFile.Add(bayId))
+                    {
+                        errors.Add($"Row {rowNo}: Duplicate bay id '{bayId}' within the file.");
+                        continue;
+                    }
+
+                    rows.Add(new BayCsvRow(bayId, cap, isActive, rowNo));
+                }
+
+                if (errors.Count > 0)
+                {
+                    Views.ScrollableMessageBox.Show(
+                        $"The following errors were found in the CSV file:\n\n{string.Join("\n", errors)}",
+                        "CSV Validation Errors",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                    return;
+                }
+
+                if (rows.Count == 0)
+                {
+                    MessageBox.Show("No valid rows found in the CSV file.", "Import",
+                        MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+
+                var repo = new FusionRepository(AppConfigurationManager.GetDatabasePath());
+                var existingById = (await repo.GetBaysAsync())
+                    .GroupBy(b => b.BayId, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+                var duplicates = rows.Where(r => existingById.ContainsKey(r.BayId)).ToList();
+                var overrideIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (duplicates.Count > 0)
+                {
+                    var dupSummary = string.Join("\n", duplicates.Select(d => $"  Row {d.RowNumber}: {d.BayId}"));
+                    var choice = Views.ScrollableMessageBox.Show(
+                        $"{duplicates.Count} bay(s) already exist in the system:\n\n{dupSummary}\n\n" +
+                        "Click YES to override (update) the existing records.\n" +
+                        "Click NO to skip duplicates and only import new records.\n" +
+                        "Click CANCEL to abort the import.",
+                        "Duplicate Bays Found",
+                        MessageBoxButton.YesNoCancel,
+                        MessageBoxImage.Warning);
+                    if (choice == MessageBoxResult.Cancel) return;
+                    if (choice == MessageBoxResult.Yes)
+                        foreach (var d in duplicates)
+                            overrideIds.Add(d.BayId);
+                }
+
+                int inserted = 0, updated = 0, skipped = 0;
+                foreach (var r in rows)
+                {
+                    bool exists = existingById.TryGetValue(r.BayId, out var existing);
+                    try
+                    {
+                        if (exists && existing != null)
+                        {
+                            if (!overrideIds.Contains(r.BayId))
+                            {
+                                skipped++;
+                                continue;
+                            }
+                            await repo.UpsertBayAsync(existing.BayId, r.MaxCapacityNuts);
+                            if (existing.IsActive != r.IsActive)
+                                await repo.SetBayActiveAsync(existing.BayId, r.IsActive);
+                            updated++;
+                        }
+                        else
+                        {
+                            await repo.UpsertBayAsync(r.BayId, r.MaxCapacityNuts);
+                            if (!r.IsActive)
+                                await repo.SetBayActiveAsync(r.BayId, false);
+                            existingById[r.BayId] = new FusionRepository.FusionBay(r.BayId, r.MaxCapacityNuts, r.IsActive);
+                            inserted++;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        errors.Add($"Row {r.RowNumber}: {ex.Message}");
+                    }
+                }
+
+                await LoadAsync();
+                await _audit.LogFusionEventAsync(_username, "Fusion_Bay_Import",
+                    "FusionBay", null,
+                    $"Bay CSV import: {inserted} inserted, {updated} updated, {skipped} skipped, {errors.Count} error(s).",
+                    AuditCategory.Material, errors.Count > 0 ? AuditSeverity.Warning : AuditSeverity.Info);
+
+                StatusText = $"CSV import: {inserted} inserted, {updated} updated, {skipped} skipped.";
+                if (errors.Count > 0)
+                {
+                    Views.ScrollableMessageBox.Show(
+                        $"Import finished with {errors.Count} error(s):\n\n{string.Join("\n", errors)}\n\nInserted: {inserted}\nUpdated: {updated}\nSkipped: {skipped}",
+                        "Import Completed With Errors",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                }
+                else
+                {
+                    Views.ScrollableMessageBox.Show(
+                        $"Import completed successfully!\n\n  Inserted : {inserted}\n  Updated  : {updated}\n  Skipped  : {skipped}",
+                        "Import Complete",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                }
+            }
+            catch (Exception ex)
+            {
+                StatusText = $"Import failed: {ex.Message}";
+                await _audit.LogErrorAsync(_username, "Import Fusion bays CSV", ex);
+                MessageBox.Show($"Error importing CSV: {ex.Message}", "Error",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private static string EscapeCsv(string? value)
+        {
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            if (value.Contains(',') || value.Contains('"') || value.Contains('\n'))
+                return "\"" + value.Replace("\"", "\"\"") + "\"";
+            return value;
+        }
+
+        private static string[] ParseCsvLine(string line)
+        {
+            var result = new List<string>();
+            bool inQuotes = false;
+            var current = new StringBuilder();
+            for (int i = 0; i < line.Length; i++)
+            {
+                char c = line[i];
+                if (c == '"')
+                {
+                    if (inQuotes && i + 1 < line.Length && line[i + 1] == '"')
+                    {
+                        current.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        inQuotes = !inQuotes;
+                    }
+                }
+                else if (c == ',' && !inQuotes)
+                {
+                    result.Add(current.ToString());
+                    current.Clear();
+                }
+                else
+                {
+                    current.Append(c);
+                }
+            }
+            result.Add(current.ToString());
+            return result.ToArray();
         }
     }
 }

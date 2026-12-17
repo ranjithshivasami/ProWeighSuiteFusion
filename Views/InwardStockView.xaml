@@ -372,6 +372,19 @@
                                      Text="{Binding FilterText, UpdateSourceTrigger=PropertyChanged}"
                                      materialDesign:HintAssist.Hint="Search GRN, supplier, material, bay..."
                                      ToolTip="Search GRN, supplier, material, bay, ticket, condition..."/>
+                            <Button x:Name="InwardConfigButton" Margin="8,0,0,0" Style="{StaticResource SecondaryButtonStyle}"
+                                    Click="InwardConfigButton_Click" Content="⋮" Padding="10,2" ToolTip="Template / Import / Export">
+                                <Button.ContextMenu>
+                                    <ContextMenu Padding="4" DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                        <MenuItem Header="Template" Command="{Binding DownloadTemplateCommand}"
+                                                  Visibility="{Binding CanDownloadInwardTemplate, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                                        <MenuItem Header="Import" Command="{Binding ImportCsvCommand}"
+                                                  Visibility="{Binding CanImportInward, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                                        <MenuItem Header="Export" Command="{Binding ExportInwardsCommand}"
+                                                  Visibility="{Binding CanExportInward, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                                    </ContextMenu>
+                                </Button.ContextMenu>
+                            </Button>
                         </StackPanel>
                     </DockPanel>
 

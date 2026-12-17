@@ -11,6 +11,15 @@ namespace ProWeighSuitePlatforms.Views
     {
         public SupplierMasterView() => InitializeComponent();
 
+        private void SupplierConfigButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is not Button button || button.ContextMenu == null) return;
+            button.ContextMenu.PlacementTarget = button;
+            button.ContextMenu.Placement = PlacementMode.Custom;
+            button.ContextMenu.CustomPopupPlacementCallback = RightAlignedPopupCallback;
+            button.ContextMenu.IsOpen = true;
+        }
+
         private void RowActionButton_Click(object sender, RoutedEventArgs e)
         {
             if (sender is not Button button || button.ContextMenu == null) return;

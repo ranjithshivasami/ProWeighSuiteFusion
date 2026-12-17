@@ -149,9 +149,13 @@ namespace ProWeighSuitePlatforms.Data
                         Permission.ViewBackupLog, Permission.ViewReportSchedule, Permission.ViewLabelTemplates,
                         Permission.ViewPrinterSetup, Permission.ViewPlcSettings, Permission.ViewScannerSettings,
                         Permission.ViewCleanUpDatabase,
-                        Permission.ViewFusionSettings, Permission.ViewBayStatus, Permission.ViewSupplierMaster,
-                        Permission.ViewTubMaster, Permission.ViewInwardStock, Permission.ViewBatchLots,
-                        Permission.ViewBatchStatus, Permission.ViewLiveView, Permission.ViewFusionReports
+                        Permission.ViewFusionSettings, Permission.ViewBayStatus,
+                        Permission.ImportBayStatus, Permission.DownloadBayStatusTemplate, Permission.ExportBayStatus,
+                        Permission.ViewSupplierMaster,
+                        Permission.ViewTubMaster, Permission.ViewInwardStock,
+                        Permission.ImportInward, Permission.DownloadInwardTemplate, Permission.ExportInward,
+                        Permission.ViewBatchLots, Permission.ViewBatchStatus, Permission.ViewLiveView,
+                        Permission.ViewFusionReports
                     }
                 },
                 {
@@ -176,9 +180,13 @@ namespace ProWeighSuitePlatforms.Data
                         Permission.ViewAppSettings, Permission.ViewSyncSettings, Permission.ViewBackupSettings,
                         Permission.ViewBackupLog, Permission.ViewReportSchedule, Permission.ViewLabelTemplates,
                         Permission.ViewPrinterSetup, Permission.ViewPlcSettings, Permission.ViewScannerSettings,
-                        Permission.ViewFusionSettings, Permission.ViewBayStatus, Permission.ViewSupplierMaster,
-                        Permission.ViewTubMaster, Permission.ViewInwardStock, Permission.ViewBatchLots,
-                        Permission.ViewBatchStatus, Permission.ViewLiveView, Permission.ViewFusionReports
+                        Permission.ViewFusionSettings, Permission.ViewBayStatus,
+                        Permission.ImportBayStatus, Permission.DownloadBayStatusTemplate, Permission.ExportBayStatus,
+                        Permission.ViewSupplierMaster,
+                        Permission.ViewTubMaster, Permission.ViewInwardStock,
+                        Permission.ImportInward, Permission.DownloadInwardTemplate, Permission.ExportInward,
+                        Permission.ViewBatchLots, Permission.ViewBatchStatus, Permission.ViewLiveView,
+                        Permission.ViewFusionReports
                     }
                 },
                 {
@@ -192,6 +200,8 @@ namespace ProWeighSuitePlatforms.Data
                         Permission.DownloadVariantTemplate,
                         Permission.DownloadSupplierTemplate,
                         Permission.DownloadMaterialTemplate,
+                        Permission.DownloadBayStatusTemplate,
+                        Permission.DownloadInwardTemplate,
                         Permission.ViewBayStatus, Permission.ViewTubMaster, Permission.ViewInwardStock,
                         Permission.ViewBatchLots, Permission.ViewBatchStatus, Permission.ViewLiveView,
                         Permission.ViewFusionReports

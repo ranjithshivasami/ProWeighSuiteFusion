@@ -215,7 +215,22 @@
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
 
-                    <TextBlock Grid.Row="0" Text="Coconut store bays" FontWeight="SemiBold" FontSize="14" Foreground="#111827" Margin="0,0,0,8"/>
+                    <DockPanel Grid.Row="0" Margin="0,0,0,8" LastChildFill="True">
+                        <Button DockPanel.Dock="Right" x:Name="BayConfigButton" Style="{StaticResource SecondaryButtonStyle}"
+                                Click="BayConfigButton_Click" Content="⋮" Padding="10,2" ToolTip="Template / Import / Export">
+                            <Button.ContextMenu>
+                                <ContextMenu Padding="4" DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                    <MenuItem Header="Template" Command="{Binding DownloadTemplateCommand}"
+                                              Visibility="{Binding CanDownloadBayTemplate, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                                    <MenuItem Header="Import" Command="{Binding ImportCsvCommand}"
+                                              Visibility="{Binding CanImportBay, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                                    <MenuItem Header="Export" Command="{Binding ExportBaysCommand}"
+                                              Visibility="{Binding CanExportBay, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                                </ContextMenu>
+                            </Button.ContextMenu>
+                        </Button>
+                        <TextBlock Text="Coconut store bays" FontWeight="SemiBold" FontSize="14" Foreground="#111827" VerticalAlignment="Center"/>
+                    </DockPanel>
 
                     <DataGrid Grid.Row="1" x:Name="BayGrid" AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="False"
                               CanUserSortColumns="True"

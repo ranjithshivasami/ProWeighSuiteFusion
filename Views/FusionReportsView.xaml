@@ -112,6 +112,16 @@
                                       Padding="5"
                                       FontSize="14"/>
                         </StackPanel>
+                        <StackPanel Orientation="Vertical">
+                            <ComboBox Width="170"
+                                      ItemsSource="{Binding SupplierFilterOptions}"
+                                      SelectedItem="{Binding SelectedSupplierFilter, Mode=TwoWay}"
+                                      Style="{StaticResource FormComboBoxStyle}"
+                                      materialDesign:HintAssist.Hint="Supplier"
+                                      FontSize="14"
+                                      Padding="5"
+                                      ToolTip="Filter report by supplier" />
+                        </StackPanel>
                     </StackPanel>
 
                     <!-- Column 2: actions menu -->
