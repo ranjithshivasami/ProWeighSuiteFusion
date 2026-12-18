@@ -106,7 +106,7 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <ProgressBar Grid.Column="0" Value="{Binding ProgressPct, Mode=OneWay}" Maximum="100" Minimum="0" Height="24" Background="#1F2937" Foreground="#10B981" BorderThickness="0"/>
+                <ProgressBar Grid.Column="0" Value="{Binding ProgressPct, Mode=OneWay}" Maximum="200" Minimum="0" Height="24" Background="#1F2937" Foreground="#10B981" BorderThickness="0"/>
                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="16,0,0,0"
                             Visibility="{Binding TargetWeightText, Converter={StaticResource NullToVisibilityConverter}}">
                     <TextBlock Text="Target Weight" FontSize="20" Foreground="#9CA3AF"/>
@@ -118,30 +118,54 @@
                 <ItemsControl ItemsSource="{Binding Lots}">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <UniformGrid Margin="0,0,0,12">
-                                <UniformGrid.Style>
-                                    <Style TargetType="UniformGrid">
-                                        <Setter Property="Columns" Value="3"/>
+                            <Border CornerRadius="8" Padding="8,4" Margin="0,0,0,12">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Background" Value="Transparent"/>
                                         <Style.Triggers>
-                                            <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource IsLessThanConverter}, ConverterParameter=1050}" Value="True">
-                                                <Setter Property="Columns" Value="2"/>
-                                            </DataTrigger>
-                                            <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource IsLessThanConverter}, ConverterParameter=700}" Value="True">
-                                                <Setter Property="Columns" Value="1"/>
+                                            <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                                <Setter Property="Background" Value="#33F59E0B"/>
+                                                <Setter Property="Effect">
+                                                    <Setter.Value>
+                                                        <DropShadowEffect Color="#f28c1e" BlurRadius="18" ShadowDepth="0" Opacity="0.45"/>
+                                                    </Setter.Value>
+                                                </Setter>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
-                                </UniformGrid.Style>
-                                <TextBlock FontSize="24" FontWeight="Bold" Foreground="White" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,6">
-                                    <Run Text="{Binding Lot, Mode=OneWay}"/>
-                                    <Run Text="  "/>
-                                    <Run Text="{Binding Supplier, Mode=OneWay}" FontWeight="Normal" Foreground="#9CA3AF"/>
-                                    <Run Text="  ·  " FontWeight="Normal" Foreground="#4B5563"/>
-                                    <Run Text="{Binding AchievedWeight, Mode=OneWay}" FontWeight="Normal" Foreground="#10B981"/>
-                                </TextBlock>
+                                </Border.Style>
+                                <UniformGrid>
+                                    <UniformGrid.Style>
+                                        <Style TargetType="UniformGrid">
+                                            <Setter Property="Columns" Value="3"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource IsLessThanConverter}, ConverterParameter=1050}" Value="True">
+                                                    <Setter Property="Columns" Value="2"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource IsLessThanConverter}, ConverterParameter=700}" Value="True">
+                                                    <Setter Property="Columns" Value="1"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </UniformGrid.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,6">
+                                        <Ellipse Width="16" Height="16" VerticalAlignment="Center" Margin="0,0,8,0">
+                                            <Ellipse.Fill>
+                                                <Binding Path="LotColor" Converter="{StaticResource ColourToBrushConverter}"/>
+                                            </Ellipse.Fill>
+                                        </Ellipse>
+                                        <TextBlock FontSize="24" FontWeight="Bold" Foreground="White" TextWrapping="Wrap">
+                                            <Run Text="{Binding Lot, Mode=OneWay}"/>
+                                            <Run Text="  "/>
+                                            <Run Text="{Binding Supplier, Mode=OneWay}" FontWeight="Normal" Foreground="#9CA3AF"/>
+                                            <Run Text="  ·  " FontWeight="Normal" Foreground="#4B5563"/>
+                                            <Run Text="{Binding AchievedWeight, Mode=OneWay}" FontWeight="Normal" Foreground="#10B981"/>
+                                        </TextBlock>
+                                    </StackPanel>
                                 <ProgressBar Value="{Binding Pct}" Maximum="100" Minimum="0" Height="14" Background="#1F2937" Foreground="#10B981" BorderThickness="0" VerticalAlignment="Center" Margin="0,0,6,6"/>
                                 <TextBlock Text="{Binding DonePlan}" FontSize="24" Foreground="#D1D5DB" VerticalAlignment="Center" TextAlignment="Left" TextWrapping="Wrap" Margin="0,0,0,6"/>
-                            </UniformGrid>
+                                </UniformGrid>
+                            </Border>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>

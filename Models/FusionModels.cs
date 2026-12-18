@@ -188,6 +188,17 @@ namespace ProWeighSuitePlatforms.Models
         public string OperatorName { get; set; } = string.Empty;
     }
 
+    public sealed class FusionRejectedTransaction
+    {
+        public int Id { get; set; }
+        public string BatchNo { get; set; } = string.Empty;
+        public string ScannedCode { get; set; } = string.Empty;   // the invalid EPC/code
+        public string TubId { get; set; } = string.Empty;          // resolved tub if found
+        public string Reason { get; set; } = string.Empty;         // why it was rejected
+        public string RecordedAt { get; set; } = string.Empty;
+        public string OperatorName { get; set; } = string.Empty;
+    }
+
     public sealed class FusionInward
     {
         public string GrnNo { get; set; } = string.Empty;

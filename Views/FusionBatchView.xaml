@@ -5,6 +5,7 @@
              xmlns:converters="clr-namespace:ProWeighSuitePlatforms.Converters"
              xmlns:behaviors="clr-namespace:ProWeighSuitePlatforms.Behaviors">
     <UserControl.Resources>
+        <converters:ColourToBrushConverter x:Key="ColourToBrushConverter"/>
         <Style x:Key="BasicTableHeaderStyle" TargetType="DataGridColumnHeader" BasedOn="{StaticResource AppDataGridHeaderStyle}">
             <Setter Property="Background" Value="White"/>
             <Setter Property="Foreground" Value="#111827"/>
@@ -356,17 +357,9 @@
                                     <DataTemplate>
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                             <Ellipse Width="12" Height="12" Margin="0,0,6,0">
-                                                <Ellipse.Style>
-                                                    <Style TargetType="Ellipse">
-                                                        <Setter Property="Fill" Value="#9E9E9E"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding Colour}" Value="Orange"><Setter Property="Fill" Value="#f28c1e"/></DataTrigger>
-                                                            <DataTrigger Binding="{Binding Colour}" Value="Blue"><Setter Property="Fill" Value="#2f7fe0"/></DataTrigger>
-                                                            <DataTrigger Binding="{Binding Colour}" Value="Mixed"><Setter Property="Fill" Value="#7b61ff"/></DataTrigger>
-                                                            <DataTrigger Binding="{Binding Colour}" Value="Virtual"><Setter Property="Fill" Value="#9E9E9E"/></DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Ellipse.Style>
+                                                <Ellipse.Fill>
+                                                    <Binding Path="Colour" Converter="{StaticResource ColourToBrushConverter}"/>
+                                                </Ellipse.Fill>
                                             </Ellipse>
                                             <TextBlock Text="{Binding Colour}" FontSize="11" Foreground="#6f7f79" VerticalAlignment="Center"/>
                                         </StackPanel>

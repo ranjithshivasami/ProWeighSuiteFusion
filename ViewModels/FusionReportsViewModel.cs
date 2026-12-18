@@ -100,6 +100,9 @@ namespace ProWeighSuitePlatforms.ViewModels
         public DateTime To { get => _to; set => SetProperty(ref _to, value); }
 
         public const string AllSuppliersOption = "All Suppliers";
+        public const string AllBatchesOption = "All Batches";
+        public const string AllGrnOption = "All GRN";
+        public const string AllBayOption = "All Bays";
 
         /// <summary>Supplier names present in the loaded date range, plus "All Suppliers".</summary>
         public ObservableCollection<string> SupplierFilterOptions { get; } = new() { AllSuppliersOption };
@@ -111,12 +114,57 @@ namespace ProWeighSuitePlatforms.ViewModels
             set
             {
                 var normalized = string.IsNullOrWhiteSpace(value) ? AllSuppliersOption : value;
-                if (SetProperty(ref _selectedSupplierFilter, normalized) && !_isRefreshingSupplierOptions)
+                if (SetProperty(ref _selectedSupplierFilter, normalized) && !_isRefreshingFilterOptions)
                     ApplySearchFilter();
             }
         }
 
-        private bool _isRefreshingSupplierOptions;
+        /// <summary>Batch numbers present in the loaded date range, plus "All Batches".</summary>
+        public ObservableCollection<string> BatchFilterOptions { get; } = new() { AllBatchesOption };
+
+        private string _selectedBatchFilter = AllBatchesOption;
+        public string SelectedBatchFilter
+        {
+            get => _selectedBatchFilter;
+            set
+            {
+                var normalized = string.IsNullOrWhiteSpace(value) ? AllBatchesOption : value;
+                if (SetProperty(ref _selectedBatchFilter, normalized) && !_isRefreshingFilterOptions)
+                    ApplySearchFilter();
+            }
+        }
+
+        /// <summary>GRN numbers present in the loaded date range, plus "All GRN".</summary>
+        public ObservableCollection<string> GrnFilterOptions { get; } = new() { AllGrnOption };
+
+        private string _selectedGrnFilter = AllGrnOption;
+        public string SelectedGrnFilter
+        {
+            get => _selectedGrnFilter;
+            set
+            {
+                var normalized = string.IsNullOrWhiteSpace(value) ? AllGrnOption : value;
+                if (SetProperty(ref _selectedGrnFilter, normalized) && !_isRefreshingFilterOptions)
+                    ApplySearchFilter();
+            }
+        }
+
+        /// <summary>Bay IDs present in the loaded date range, plus "All Bays".</summary>
+        public ObservableCollection<string> BayFilterOptions { get; } = new() { AllBayOption };
+
+        private string _selectedBayFilter = AllBayOption;
+        public string SelectedBayFilter
+        {
+            get => _selectedBayFilter;
+            set
+            {
+                var normalized = string.IsNullOrWhiteSpace(value) ? AllBayOption : value;
+                if (SetProperty(ref _selectedBayFilter, normalized) && !_isRefreshingFilterOptions)
+                    ApplySearchFilter();
+            }
+        }
+
+        private bool _isRefreshingFilterOptions;
 
         private string _statusText = string.Empty;
         public string StatusText { get => _statusText; private set => SetProperty(ref _statusText, value); }
@@ -264,13 +312,20 @@ namespace ProWeighSuitePlatforms.ViewModels
                 }
 
                 ReIndexSNo();
-                RefreshSupplierFilterOptions();
+                RefreshFilterOptions();
                 ApplySearchFilter();
 
-                var supplierSuffix = string.Equals(SelectedSupplierFilter, AllSuppliersOption, StringComparison.OrdinalIgnoreCase)
-                    ? string.Empty
-                    : $" for supplier \"{SelectedSupplierFilter}\"";
-                StatusText = $"{ReportData.Count} transaction(s) from {From:dd-MM-yyyy} to {To:dd-MM-yyyy}{supplierSuffix}.";
+                var filterParts = new List<string>();
+                if (!string.Equals(SelectedSupplierFilter, AllSuppliersOption, StringComparison.OrdinalIgnoreCase))
+                    filterParts.Add($"supplier \"{SelectedSupplierFilter}\"");
+                if (!string.Equals(SelectedBatchFilter, AllBatchesOption, StringComparison.OrdinalIgnoreCase))
+                    filterParts.Add($"batch \"{SelectedBatchFilter}\"");
+                if (!string.Equals(SelectedGrnFilter, AllGrnOption, StringComparison.OrdinalIgnoreCase))
+                    filterParts.Add($"GRN \"{SelectedGrnFilter}\"");
+                if (!string.Equals(SelectedBayFilter, AllBayOption, StringComparison.OrdinalIgnoreCase))
+                    filterParts.Add($"bay \"{SelectedBayFilter}\"");
+                var filterSuffix = filterParts.Count > 0 ? " for " + string.Join(", ", filterParts) : string.Empty;
+                StatusText = $"{ReportData.Count} transaction(s) from {From:dd-MM-yyyy} to {To:dd-MM-yyyy}{filterSuffix}.";
             }
             catch (Exception ex)
             {
@@ -278,42 +333,50 @@ namespace ProWeighSuitePlatforms.ViewModels
             }
         }
 
-        private void RefreshSupplierFilterOptions()
+        private void RefreshFilterOptions()
         {
-            if (!_reportTable.Columns.Contains("supplier_name"))
+            RefreshColumnFilterOptions("supplier_name", SupplierFilterOptions, AllSuppliersOption, ref _selectedSupplierFilter, nameof(SelectedSupplierFilter));
+            RefreshColumnFilterOptions("batch_no", BatchFilterOptions, AllBatchesOption, ref _selectedBatchFilter, nameof(SelectedBatchFilter));
+            RefreshColumnFilterOptions("grn_no", GrnFilterOptions, AllGrnOption, ref _selectedGrnFilter, nameof(SelectedGrnFilter));
+            RefreshColumnFilterOptions("bay_id", BayFilterOptions, AllBayOption, ref _selectedBayFilter, nameof(SelectedBayFilter));
+        }
+
+        private void RefreshColumnFilterOptions(string columnName, ObservableCollection<string> options, string allOption, ref string selected, string propertyName)
+        {
+            if (!_reportTable.Columns.Contains(columnName))
                 return;
 
-            var previous = _selectedSupplierFilter;
+            var previous = selected;
 
-            var suppliers = _reportTable.Rows
+            var values = _reportTable.Rows
                 .Cast<DataRow>()
-                .Select(r => (r["supplier_name"]?.ToString() ?? string.Empty).Trim())
+                .Select(r => (r[columnName]?.ToString() ?? string.Empty).Trim())
                 .Where(s => s.Length > 0)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            _isRefreshingSupplierOptions = true;
+            _isRefreshingFilterOptions = true;
             try
             {
-                SupplierFilterOptions.Clear();
-                SupplierFilterOptions.Add(AllSuppliersOption);
-                foreach (var supplier in suppliers)
-                    SupplierFilterOptions.Add(supplier);
+                options.Clear();
+                options.Add(allOption);
+                foreach (var v in values)
+                    options.Add(v);
             }
             finally
             {
-                _isRefreshingSupplierOptions = false;
+                _isRefreshingFilterOptions = false;
             }
 
-            var restored = SupplierFilterOptions.Contains(previous, StringComparer.OrdinalIgnoreCase)
-                ? SupplierFilterOptions.First(s => string.Equals(s, previous, StringComparison.OrdinalIgnoreCase))
-                : AllSuppliersOption;
+            var restored = options.Contains(previous, StringComparer.OrdinalIgnoreCase)
+                ? options.First(s => string.Equals(s, previous, StringComparison.OrdinalIgnoreCase))
+                : allOption;
 
-            if (!string.Equals(_selectedSupplierFilter, restored, StringComparison.Ordinal))
+            if (!string.Equals(selected, restored, StringComparison.Ordinal))
             {
-                _selectedSupplierFilter = restored;
-                RaisePropertyChanged(nameof(SelectedSupplierFilter));
+                selected = restored;
+                RaisePropertyChanged(propertyName);
             }
         }
 
@@ -328,23 +391,32 @@ namespace ProWeighSuitePlatforms.ViewModels
                 var search = _searchText.Replace("'", "''");
                 var searchConditions = _reportTable.Columns
                     .Cast<DataColumn>()
-                    .Where(c => c.DataType == typeof(string))
-                    .Select(c => $"[{c.ColumnName}] LIKE '%{search}%'")
+                    .Where(c => c.ColumnName != "SNo")  // skip row index
+                    .Select(c => c.DataType == typeof(string)
+                        ? $"[{c.ColumnName}] LIKE '%{search}%'"
+                        : $"Convert([{c.ColumnName}], 'System.String') LIKE '%{search}%'")
                     .ToList();
                 if (searchConditions.Count > 0)
                     filters.Add("(" + string.Join(" OR ", searchConditions) + ")");
             }
 
-            if (!string.IsNullOrWhiteSpace(_selectedSupplierFilter) &&
-                !string.Equals(_selectedSupplierFilter, AllSuppliersOption, StringComparison.OrdinalIgnoreCase) &&
-                _reportTable.Columns.Contains("supplier_name"))
-            {
-                var supplier = _selectedSupplierFilter.Replace("'", "''");
-                filters.Add($"[supplier_name] = '{supplier}'");
-            }
+            AddExactFilter(filters, "supplier_name", _selectedSupplierFilter, AllSuppliersOption);
+            AddExactFilter(filters, "batch_no", _selectedBatchFilter, AllBatchesOption);
+            AddExactFilter(filters, "grn_no", _selectedGrnFilter, AllGrnOption);
+            AddExactFilter(filters, "bay_id", _selectedBayFilter, AllBayOption);
 
             ReportData.RowFilter = filters.Count == 0 ? null : string.Join(" AND ", filters);
             ReIndexSNo();
+        }
+
+        private void AddExactFilter(List<string> filters, string columnName, string selected, string allOption)
+        {
+            if (string.IsNullOrWhiteSpace(selected) ||
+                string.Equals(selected, allOption, StringComparison.OrdinalIgnoreCase) ||
+                !_reportTable.Columns.Contains(columnName))
+                return;
+            var value = selected.Replace("'", "''");
+            filters.Add($"[{columnName}] = '{value}'");
         }
 
         private void ReIndexSNo()

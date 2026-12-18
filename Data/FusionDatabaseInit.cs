@@ -125,6 +125,15 @@ namespace ProWeighSuitePlatforms.Data
                 status TEXT NOT NULL DEFAULT 'Open',
                 created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
             );
+            CREATE TABLE IF NOT EXISTS fusion_rejected_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch_no TEXT NOT NULL DEFAULT '',
+                scanned_code TEXT NOT NULL DEFAULT '',
+                tub_id TEXT NOT NULL DEFAULT '',
+                reason TEXT NOT NULL DEFAULT '',
+                recorded_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                operator_name TEXT NOT NULL DEFAULT ''
+            );
             CREATE INDEX IF NOT EXISTS idx_fusion_txn_batch ON fusion_transactions(batch_no);
             CREATE INDEX IF NOT EXISTS idx_fusion_txn_tub ON fusion_transactions(tub_id);
             CREATE INDEX IF NOT EXISTS idx_fusion_tub_bay ON fusion_tubs(bay_id);
@@ -137,7 +146,8 @@ namespace ProWeighSuitePlatforms.Data
             CREATE INDEX IF NOT EXISTS idx_fusion_tub_assignments_batch
                 ON fusion_tub_assignments(batch_no);
             CREATE INDEX IF NOT EXISTS idx_fusion_tub_assignments_supplier
-                ON fusion_tub_assignments(batch_no, supplier_name);";
+                ON fusion_tub_assignments(batch_no, supplier_name);
+            CREATE INDEX IF NOT EXISTS idx_fusion_rejected_batch ON fusion_rejected_transactions(batch_no);";
             await cmd.ExecuteNonQueryAsync();
         }
 

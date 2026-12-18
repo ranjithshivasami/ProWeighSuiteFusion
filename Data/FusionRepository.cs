@@ -920,6 +920,59 @@ namespace ProWeighSuitePlatforms.Data
         }
 
         /// <summary>
+        /// Records an invalid/rejected transaction (wrong scanned code, unassigned tub,
+        /// wrong batch, blocked, etc.) so every failed scan is auditable in the database.
+        /// </summary>
+        public async Task RecordRejectedTransactionAsync(
+            string batchNo, string scannedCode, string tubId, string reason, string operatorName)
+        {
+            await using var conn = await OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+            INSERT INTO fusion_rejected_transactions (batch_no, scanned_code, tub_id, reason, recorded_at, operator_name)
+            VALUES ($batch, $code, $tub, $reason, datetime('now','localtime'), $op);";
+            cmd.Parameters.AddWithValue("$batch", batchNo ?? string.Empty);
+            cmd.Parameters.AddWithValue("$code", scannedCode ?? string.Empty);
+            cmd.Parameters.AddWithValue("$tub", tubId ?? string.Empty);
+            cmd.Parameters.AddWithValue("$reason", reason ?? string.Empty);
+            cmd.Parameters.AddWithValue("$op", operatorName ?? string.Empty);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        /// <summary>
+        /// Gets rejected transactions for a batch, most recent first.
+        /// </summary>
+        public async Task<List<FusionRejectedTransaction>> GetRejectedTransactionsAsync(string batchNo, int limit = 200)
+        {
+            var list = new List<FusionRejectedTransaction>();
+            await using var conn = await OpenAsync();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+            SELECT id, batch_no, scanned_code, tub_id, reason, recorded_at, operator_name
+            FROM fusion_rejected_transactions
+            WHERE batch_no=$b
+            ORDER BY id DESC
+            LIMIT $lim;";
+            cmd.Parameters.AddWithValue("$b", batchNo);
+            cmd.Parameters.AddWithValue("$lim", limit);
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                list.Add(new FusionRejectedTransaction
+                {
+                    Id = reader.GetInt32(0),
+                    BatchNo = reader.GetString(1),
+                    ScannedCode = reader.GetString(2),
+                    TubId = reader.GetString(3),
+                    Reason = reader.GetString(4),
+                    RecordedAt = reader.GetString(5),
+                    OperatorName = reader.GetString(6),
+                });
+            }
+            return list;
+        }
+
+        /// <summary>
         /// Assigns each tub to one supplier for a batch. Enforces the core invariant:
         /// a tub can have only one active supplier assignment. Releasing a tub must
         /// happen first before it can be assigned to a different supplier.

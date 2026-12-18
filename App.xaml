@@ -29,7 +29,7 @@ xmlns:converters="clr-namespace:ProWeighSuitePlatforms.Converters"
             </ResourceDictionary.MergedDictionaries>
 
             <!-- App version displayed in the UI; keep this in sync with the release version. -->
-            <sys:String x:Key="AppVersion">1.0.2</sys:String>
+            <sys:String x:Key="AppVersion">1.0.3</sys:String>
 
             <converters:IsLessThanConverter x:Key="IsLessThanConverter" />
             <converters:IsGreaterThanConverter x:Key="IsGreaterThanConverter" />
@@ -50,6 +50,7 @@ xmlns:converters="clr-namespace:ProWeighSuitePlatforms.Converters"
             <converters:StringEqualsConverter x:Key="StringEqualsConverter" />
             <converters:FormatVisibilityConverter x:Key="FormatVisibilityConverter" />
             <converters:ByteArrayToImageConverter x:Key="ByteArrayToImageConverter" />
+            <converters:ColourToBrushConverter x:Key="ColourToBrushConverter" />
 
             <!-- Increase hint (placeholder) font size globally for all MaterialDesign outlined controls -->
             <Style TargetType="materialDesign:SmartHint">

@@ -211,10 +211,10 @@
                                  Width="180"
                                  MinWidth="120"
                                  HorizontalAlignment="Left"
-                                 FontSize="14"
+                                 FontSize="12"
                                  Style="{StaticResource FormTextBoxStyle}"
                                  materialDesign:HintAssist.Hint="Search all columns"                                                          
-                                 Padding="5"
+                                 Padding="5 1"
                                  materialDesign:HintAssist.Background="White"
                                  Background="White"
                                  BorderBrush="{StaticResource InputBorderBrush}" />

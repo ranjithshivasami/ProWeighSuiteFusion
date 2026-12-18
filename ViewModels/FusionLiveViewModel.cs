@@ -29,6 +29,7 @@ namespace ProWeighSuitePlatforms.ViewModels
         public string NutsText { get; set; } = string.Empty;
         public string KgText { get; set; } = string.Empty;
         public string GrnBayText { get; set; } = string.Empty;
+        public bool IsActive { get; set; }               // true for the active transaction lot
     }
 
     public sealed class LiveSupplierCard
@@ -100,6 +101,7 @@ namespace ProWeighSuitePlatforms.ViewModels
 
         private FusionBatch? _batch;
         public string SelectedBatchNo { get; private set; } = string.Empty;
+        private string _lastWeighedLotNo = string.Empty;   // lot that just received a transaction
 
         private string _bannerText = "No batch yet.";
         public string BannerText { get => _bannerText; private set => SetProperty(ref _bannerText, value); }
@@ -878,19 +880,33 @@ namespace ProWeighSuitePlatforms.ViewModels
 
                 Lots.Clear();
                 LotsTitle = $"Lots in {_batch.BatchNo} (all lots count towards the batch target)";
+                // Active lot = last weighed lot if still open; otherwise first incomplete, non-paused lot.
+                var lastWeighed = !string.IsNullOrEmpty(_lastWeighedLotNo)
+                    ? lots.FirstOrDefault(l => string.Equals(l.LotNo, _lastWeighedLotNo, StringComparison.OrdinalIgnoreCase)
+                        && !l.IsCompleted && !l.IsPaused)
+                    : null;
+                var activeLot = lastWeighed ?? lots.FirstOrDefault(l => !l.IsCompleted && !l.IsPaused);
+                int lotIndex = 0;
                 foreach (var l in lots)
                 {
+                    // Derive tub colour when the persisted value is empty: first lot Orange,
+                    // second lot Blue, rest Mixed (mirrors the batch planner). Fixes existing
+                    // batches that were created before colour persistence was added.
+                    if (string.IsNullOrWhiteSpace(l.Colour))
+                        l.Colour = lotIndex switch { 0 => "Orange", 1 => "Blue", _ => "Mixed" };
+                    lotIndex++;
                     var assigned = AssignedFor(tubs, _batch.BatchNo, l.SupplierName).Count;
                     Lots.Add(new LiveLotRow
                     {
                         Lot = l,
                         Status = l.IsCompleted || l.DoneTubs >= l.Tubs ? "Completed" : l.IsPaused ? "Paused" : "Running",
-                        ProgressPct = l.Tubs > 0 ? Math.Min(100, (double)l.DoneTubs / l.Tubs * 100) : 0,
+                        ProgressPct = l.Tubs > 0 ? (double)l.DoneTubs / l.Tubs * 100 : 0,
                         AssignedCount = assigned,
                         DonePlanText = $"{l.DoneTubs:N0} / {l.Tubs:N0}",
                         NutsText = $"{l.DoneNuts:N0}",
                         KgText = $"{l.DoneKg:N0}",
                         GrnBayText = $"{l.GrnNo} · {l.BayId}",
+                        IsActive = activeLot != null && string.Equals(l.LotNo, activeLot.LotNo, StringComparison.OrdinalIgnoreCase),
                     });
                 }
 
@@ -1127,13 +1143,16 @@ namespace ProWeighSuitePlatforms.ViewModels
                     "FusionBatch", _batch!.BatchNo,
                     $"Manual EPC weigh blocked: {ManualEpcError} (EPC {epc}).",
                     AuditCategory.Transaction, AuditSeverity.Warning);
+                await repo.RecordRejectedTransactionAsync(batchNo, epc, string.Empty, ManualEpcError, _username);
                 return false;
             }
             var tub = FindTubByEpc(tubs, epc);
             if (tub == null)
             {
-                StatusText = $"EPC {epc} not found in the tub master.";
-                FusionLiveUpdates.NotifyScanRejected(batchNo, StatusText);
+                string message = $"EPC {epc} not found in the tub master.";
+                StatusText = message;
+                FusionLiveUpdates.NotifyScanRejected(batchNo, message);
+                await repo.RecordRejectedTransactionAsync(batchNo, epc, string.Empty, message, _username);
                 return false;
             }
 
@@ -1150,6 +1169,7 @@ namespace ProWeighSuitePlatforms.ViewModels
                     "FusionBatch", batchNo,
                     $"Manual EPC weigh blocked: {message} (EPC {epc}).",
                     AuditCategory.Transaction, AuditSeverity.Warning);
+                await repo.RecordRejectedTransactionAsync(batchNo, epc, tub.TubId, message, _username);
                 return false;
             }
 
@@ -1163,6 +1183,7 @@ namespace ProWeighSuitePlatforms.ViewModels
                     "FusionBatch", batchNo,
                     $"Manual EPC weigh blocked: {message} (EPC {epc}).",
                     AuditCategory.Transaction, AuditSeverity.Warning);
+                await repo.RecordRejectedTransactionAsync(batchNo, epc, tub.TubId, message, _username);
                 return false;
             }
 
@@ -1173,8 +1194,10 @@ namespace ProWeighSuitePlatforms.ViewModels
                 .FirstOrDefault();
             if (lot == null)
             {
-                StatusText = $"No open lot for supplier {supplier}; {tub.TubId} stays assigned to {supplier}.";
-                FusionLiveUpdates.NotifyScanRejected(batchNo, StatusText);
+                string message = $"No open lot for supplier {supplier}; {tub.TubId} stays assigned to {supplier}.";
+                StatusText = message;
+                FusionLiveUpdates.NotifyScanRejected(batchNo, message);
+                await repo.RecordRejectedTransactionAsync(batchNo, epc, tub.TubId, message, _username);
                 return false;
             }
             bool ok = await WeighTubAsync(repo, lot, tub);
@@ -1323,6 +1346,7 @@ namespace ProWeighSuitePlatforms.ViewModels
                 OperatorName = OperatorName,
             };
             await repo.RecordLiveWeighAsync(tx, lot.DoneTubs + 1, lot.DoneKg + w);
+            _lastWeighedLotNo = lot.LotNo;   // track for active-lot highlight
             await _audit.LogFusionTransactionAsync(_username, tx);
             string? warn = Math.Abs(dev) > 1.45
                 ? $"Check weigher: {tub.TubId} weight {w:F2} kg deviates {dev:F1}% from expected {expected:F2} kg."

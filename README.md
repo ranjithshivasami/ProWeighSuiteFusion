@@ -71,4 +71,4 @@ layout.
 ## Release
 
 dotnet publish .\ProWeighFusion.csproj -c Release -r win-x64 --self-contained -o ./publish /p:VelopackPackaging=true
-vpk pack --packId ProWeighFusion --packVersion 1.0.2 --packDir ./publish --mainExe ProWeighSuitePlatforms.exe --channel stable
+vpk pack --packId ProWeighFusion --packVersion 1.0.3 --packDir ./publish --mainExe ProWeighSuitePlatforms.exe --channel stable

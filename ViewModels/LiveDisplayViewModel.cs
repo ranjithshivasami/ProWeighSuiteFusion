@@ -162,9 +162,10 @@ namespace ProWeighSuitePlatforms.ViewModels
                 BannerText = $"{batch.BatchNo} · {(batch.Status ?? string.Empty).ToUpperInvariant()}";
                 SubText = $"Turn around {FusionLiveViewModel.FDur(tot)} · running {FusionLiveViewModel.FDur(tot - pz)}";
                 // Progress is weight-based: achieved kg against the batch target weight.
+                // No cap — overachievement shows as >100% (e.g. 1035/1000 = 103.5%).
                 ProgressPct = targetKg > 0
-                    ? Math.Min(100, kg / targetKg * 100)
-                    : (target > 0 ? Math.Min(100, (double)done / target * 100) : 0);
+                    ? kg / targetKg * 100
+                    : (target > 0 ? (double)done / target * 100 : 0);
                 TargetWeightText = targetKg > 0 ? $"{targetKg:N0} kg" : string.Empty;
                 WeightText = $"{kg:N0} kg";
                 TubsText = $"{done:N0} / {target:N0}";
@@ -172,9 +173,14 @@ namespace ProWeighSuitePlatforms.ViewModels
                 NutsText = $"{lots.Sum(l => ActualNuts(l, batch)):N0}";
                 TatText = FusionLiveViewModel.FDur(tot);
                 Lots.Clear();
-                // Active lot = first incomplete, non-paused lot (the one the next weigh
-                // would target). Used to highlight the active transaction lot row.
-                var activeLot = lots.FirstOrDefault(l => !l.IsCompleted && !l.IsPaused);
+                // Active lot = lot of the most recent transaction; fallback to first
+                // incomplete, non-paused lot when no transactions exist yet.
+                var recentTx = (await repo.GetTransactionsAsync(BatchNo, 1)).FirstOrDefault();
+                var activeLot = !string.IsNullOrEmpty(recentTx?.LotNo)
+                    ? lots.FirstOrDefault(l => string.Equals(l.LotNo, recentTx!.LotNo, StringComparison.OrdinalIgnoreCase)
+                        && !l.IsCompleted && !l.IsPaused)
+                    ?? lots.FirstOrDefault(l => !l.IsCompleted && !l.IsPaused)
+                    : lots.FirstOrDefault(l => !l.IsCompleted && !l.IsPaused);
                 ActiveLotNo = activeLot?.LotNo ?? string.Empty;
                 int lotIndex = 0;
                 foreach (var l in lots)
@@ -193,8 +199,8 @@ namespace ProWeighSuitePlatforms.ViewModels
                         AchievedWeight = $"{l.DoneKg:N0} kg",
                         DonePlan = $"{l.DoneTubs:N0} / {l.Tubs:N0}",
                         Pct = l.WeightKg > 0
-                            ? Math.Min(100, l.DoneKg / l.WeightKg * 100)
-                            : (l.Tubs > 0 ? Math.Min(100, (double)l.DoneTubs / l.Tubs * 100) : 0),
+                            ? l.DoneKg / l.WeightKg * 100
+                            : (l.Tubs > 0 ? (double)l.DoneTubs / l.Tubs * 100 : 0),
                     });
                     lotIndex++;
                 }
