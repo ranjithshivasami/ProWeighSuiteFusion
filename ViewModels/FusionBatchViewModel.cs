@@ -59,6 +59,12 @@ namespace ProWeighSuitePlatforms.ViewModels
 
         private string? _errorText;
         public string? ErrorText { get => _errorText; set => SetProperty(ref _errorText, value); }
+
+        private string _color = string.Empty;
+        public string Color { get => _color; set { if (SetProperty(ref _color, value)) _onChanged(); } }
+
+        private List<string> _availableColors = new() { "Orange", "Blue" };
+        public List<string> AvailableColors { get => _availableColors; set => SetProperty(ref _availableColors, value); }
     }
 
     public sealed class FusionBatchViewModel : ViewModels.BaseViewModel
@@ -73,7 +79,10 @@ namespace ProWeighSuitePlatforms.ViewModels
         public List<string> SupplierModes { get; } = new() { "Auto FEFO (any suppliers)", ManualSupplierLabel };
         public List<string> TubModes { get; } = new() { "Colour based (orange / blue)", "Virtual (scan tub EPC)" };
         public List<string> LotModes { get; } = new() { "Auto FEFO, all lots now", "Auto FEFO, first lot only", "Supplier wise, add lots manually" };
+        public List<string> ColorOptions { get; } = new() { "Orange", "Blue" };
         public ObservableCollection<string> SupplierNames { get; } = new();
+
+        public bool IsManualColourMode => IsManualAlloc && TubMode.StartsWith("Colour", StringComparison.Ordinal);
 
         private List<FusionSupplier> _suppliers = new();
         private FusionPlanData _data = new();
@@ -99,14 +108,17 @@ namespace ProWeighSuitePlatforms.ViewModels
                 if (!SetProperty(ref _supplierMode, value)) return;
                 RaisePropertyChanged(nameof(IsManualAlloc));
                 RaisePropertyChanged(nameof(IsLotModeEnabled));
+                RaisePropertyChanged(nameof(IsManualColourMode));
+                RaisePropertyChanged(nameof(IsTubAssignmentVisible));
                 if (IsManualAlloc && ManualRows.Count == 0) ManualRows.Add(NewManualRow());
                 Replan();
             }
         }
         public bool IsManualAlloc => SupplierMode == ManualSupplierLabel;
         public bool IsLotModeEnabled => !IsManualAlloc;
+        public bool IsTubAssignmentVisible => !IsManualColourMode;
         private string _tubMode = "Colour based (orange / blue)";
-        public string TubMode { get => _tubMode; set { if (SetProperty(ref _tubMode, value)) Replan(); } }
+        public string TubMode { get => _tubMode; set { if (SetProperty(ref _tubMode, value)) { Replan(); RaisePropertyChanged(nameof(IsManualColourMode)); RaisePropertyChanged(nameof(IsTubAssignmentVisible)); } } }
         public bool IsVirtual => TubMode.StartsWith("Virtual", StringComparison.Ordinal);
         private string _lotMode = "Auto FEFO, all lots now";
         public string LotMode { get => _lotMode; set { if (SetProperty(ref _lotMode, value)) Replan(); } }
@@ -226,7 +238,26 @@ namespace ProWeighSuitePlatforms.ViewModels
             LoopMin = lp,
         };
 
-        private ManualAllocRow NewManualRow() => new(() => Replan());
+        private ManualAllocRow NewManualRow() => new(() => { Replan(); RefreshAvailableColors(); });
+
+        // One colour per supplier only: when a row picks Orange/Blue, that colour is
+        // removed from every other row's dropdown.
+        private void RefreshAvailableColors()
+        {
+            foreach (var row in ManualRows)
+            {
+                var takenByOthers = ManualRows
+                    .Where(r => r != row
+                        && !string.IsNullOrWhiteSpace(r.Supplier)
+                        && !string.IsNullOrEmpty(r.Color))
+                    .Select(r => r.Color)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                row.AvailableColors = ColorOptions
+                    .Where(c => !takenByOthers.Contains(c))
+                    .ToList();
+            }
+        }
 
         private void AddManualRow()
         {
@@ -589,10 +620,17 @@ namespace ProWeighSuitePlatforms.ViewModels
             }
             else
             {
+                // Colour-based manual mode: each supplier row has its own color selection.
+                // Build a supplier -> color map from manual rows so all tubs of that color
+                // are assigned to that supplier for this batch.
+                var supplierColors = ManualRows
+                    .Where(r => !string.IsNullOrWhiteSpace(r.Supplier))
+                    .ToDictionary(r => r.Supplier!, r => r.Color, StringComparer.OrdinalIgnoreCase);
+
                 var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var supplier in lots.Select(l => l.SupplierName).Distinct(StringComparer.OrdinalIgnoreCase))
                 {
-                    var colour = lots.First(l => string.Equals(l.SupplierName, supplier, StringComparison.OrdinalIgnoreCase)).Colour;
+                    var colour = supplierColors.TryGetValue(supplier, out var c) ? c : "Mixed";
                     int planned = lots.Where(l => string.Equals(l.SupplierName, supplier, StringComparison.OrdinalIgnoreCase)).Sum(l => l.Tubs);
                     var pool = tubs
                         .Where(t => FusionBatchPlanner.IsEligible(t, replaceAt) && !used.Contains(t.TubId)
@@ -600,7 +638,6 @@ namespace ProWeighSuitePlatforms.ViewModels
                                 || string.Equals(t.Colour, colour, StringComparison.OrdinalIgnoreCase)))
                         .OrderBy(t => t.UsedCycles)
                         .Select(t => t.TubId)
-                        .Take(Math.Max(0, Math.Max(2, planned)))
                         .ToList();
                     foreach (var id in pool) used.Add(id);
                     if (pool.Count > 0)

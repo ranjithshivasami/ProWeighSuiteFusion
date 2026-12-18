@@ -255,6 +255,9 @@ namespace ProWeighSuitePlatforms.Models
         public const string TubReplaceAtCycles = "tub_replace_at_cycles";
         public const string TubWarnPercent = "tub_warn_percent";
         public const string ZeroReturn = "zero_return";
+        public const string QrEnabled = "qr_enabled";
+        public const string QrFieldMappingFormat = "qr_mapping_format";
+        public const string QrFieldMappingValue = "qr_mapping_value";
     }
 
     public static class FusionSettingsDefaults
@@ -264,6 +267,9 @@ namespace ProWeighSuitePlatforms.Models
         public const int TubReplaceAtCycles = 2000;
         public const double TubWarnPercent = 80;
         public const bool ZeroReturn = false;
+        public const bool QrEnabled = false;
+        public const string QrFieldMappingFormat = "Csv";
+        public const string QrFieldMappingValue = "ticket_no,TicketNo,supplier,Supplier,bay,Bay,material,Material,weight_kg,WeightKg,coconut_count,CoconutCount,shelf_life_days,ShelfLifeDays,inward_date,InwardDate";
     }
 
     public static class FusionConditions

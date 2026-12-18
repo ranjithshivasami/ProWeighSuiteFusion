@@ -47,6 +47,8 @@ xmlns:converters="clr-namespace:ProWeighSuitePlatforms.Converters"
             <converters:TareWeightToLabelConverter x:Key="TareWeightToLabelConverter" />
             <converters:StatusToColorConverter x:Key="StatusToColorConverter" />
             <converters:StringToImageSourceConverter x:Key="StringToImageSourceConverter" />
+            <converters:StringEqualsConverter x:Key="StringEqualsConverter" />
+            <converters:FormatVisibilityConverter x:Key="FormatVisibilityConverter" />
             <converters:ByteArrayToImageConverter x:Key="ByteArrayToImageConverter" />
 
             <!-- Increase hint (placeholder) font size globally for all MaterialDesign outlined controls -->

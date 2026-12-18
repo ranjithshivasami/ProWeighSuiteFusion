@@ -2,10 +2,15 @@
 // Condition bands for inward/supplier stock: expired cutoff + near-expiry threshold.
 // Add more settings here as needed (same load/save pattern).
 using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Globalization;
+using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using System.Windows;
 using ProWeighSuitePlatforms.Configuration;
 using ProWeighSuitePlatforms.Data;
 using ProWeighSuitePlatforms.Services;
@@ -90,15 +95,111 @@ namespace ProWeighSuitePlatforms.ViewModels
             set => SetProperty(ref _zeroReturnEnabled, value);
         }
 
+        // QR scanning for Inward Entry – field mapping + enable flag (persisted in fusion_settings).
+        private bool _qrEnabled = FusionSettingsDefaults.QrEnabled;
+        public bool QrEnabled
+        {
+            get => _qrEnabled;
+            set => SetProperty(ref _qrEnabled, value);
+        }
+        private string _qrFieldMappingFormat = FusionSettingsDefaults.QrFieldMappingFormat;
+        public string QrFieldMappingFormat
+        {
+            get => _qrFieldMappingFormat;
+            set { if (SetProperty(ref _qrFieldMappingFormat, value)) { RaisePropertyChanged(nameof(QrFormatIsCsv)); RaisePropertyChanged(nameof(QrFormatIsJson)); } }
+        }
+        private string _qrFieldMappingValue = FusionSettingsDefaults.QrFieldMappingValue;
+        public string QrFieldMappingValue
+        {
+            get => _qrFieldMappingValue;
+            set => SetProperty(ref _qrFieldMappingValue, value);
+        }
+
+        // One row per mapped field: Payload key (from QR) → Transaction field (inward form column).
+        // Position is the 1-based ordinal used as the "payload key" when format is Comma separated.
+        public sealed class QrMappingRow : BaseViewModel
+        {
+            private int _position;
+            public int Position { get => _position; set => SetProperty(ref _position, value); }
+
+            private string _payloadKey = string.Empty;
+            public string PayloadKey { get => _payloadKey; set => SetProperty(ref _payloadKey, value); }
+
+            private string _transactionField = string.Empty;
+            public string TransactionField { get => _transactionField; set => SetProperty(ref _transactionField, value); }
+
+            // Ordinal label shown in the payload key column for Comma separated format: 1st, 2nd, 3rd, ...
+            public string OrdinalLabel
+            {
+                get
+                {
+                    var n = Position;
+                    var suffix = n switch
+                    {
+                        1 => "st",
+                        2 => "nd",
+                        3 => "rd",
+                        _ => "th"
+                    };
+                    // 11th, 12th, 13th always use "th"
+                    if (n % 100 >= 11 && n % 100 <= 13) suffix = "th";
+                    return $"{n}{suffix}";
+                }
+            }
+        }
+
+        public ObservableCollection<QrMappingRow> QrMappingRows { get; } = new();
+
+        // Inward form columns available as transaction fields.
+        public string[] QrTransactionFields { get; } =
+        {
+            "TicketNo", "Supplier", "Bay", "Material", "WeightKg", "CoconutCount", "ShelfLifeDays", "InwardDate"
+        };
+
+        public bool QrFormatIsCsv => string.Equals(QrFieldMappingFormat, "Csv", StringComparison.OrdinalIgnoreCase);
+        public bool QrFormatIsJson => string.Equals(QrFieldMappingFormat, "Json", StringComparison.OrdinalIgnoreCase);
+
         public ICommand RefreshCommand { get; }
         public ICommand SaveCommand { get; }
+        public ICommand AddQrMappingRowCommand { get; }
+        public ICommand RemoveQrMappingCommand { get; }
 
         public FusionSettingsViewModel(string username = "System")
         {
             _username = string.IsNullOrWhiteSpace(username) ? "System" : username;
             RefreshCommand = new ViewModels.RelayCommand(async _ => await LoadAsync());
             SaveCommand = new ViewModels.RelayCommand(async _ => await SaveAllAsync());
+            AddQrMappingRowCommand = new ViewModels.RelayCommand(_ => AddQrMappingRow());
+            RemoveQrMappingCommand = new ViewModels.RelayCommand(param => RemoveQrMappingRow(param));
+            QrMappingRows.CollectionChanged += (_, e) => RenumberQrMappingPositions();
             _ = LoadAsync();
+        }
+
+        private void RenumberQrMappingPositions()
+        {
+            int i = 1;
+            foreach (var row in QrMappingRows)
+                row.Position = i++;
+        }
+
+        private void AddQrMappingRow()
+        {
+            QrMappingRows.Add(new QrMappingRow { PayloadKey = string.Empty, TransactionField = string.Empty });
+        }
+
+        private void RemoveQrMappingRow(object? param)
+        {
+            if (param is QrMappingRow row)
+            {
+                var result = MessageBox.Show(
+                    $"Remove this mapping row?\n\nPayload: {row.PayloadKey}\nField: {row.TransactionField}",
+                    "Delete Mapping Row",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning,
+                    MessageBoxResult.No);
+                if (result == MessageBoxResult.Yes)
+                    QrMappingRows.Remove(row);
+            }
         }
 
         public async Task LoadAsync()
@@ -118,6 +219,12 @@ namespace ProWeighSuitePlatforms.ViewModels
                 var zeroRaw = await repo.GetSettingAsync(FusionSettingsKeys.ZeroReturn, "0");
                 var zt = (zeroRaw ?? string.Empty).Trim().ToLowerInvariant();
                 ZeroReturnEnabled = zt == "1" || zt == "true" || zt == "yes" || zt == "on";
+
+                // QR settings
+                QrEnabled = (await repo.GetSettingAsync(FusionSettingsKeys.QrEnabled, FusionSettingsDefaults.QrEnabled.ToString())).Trim().ToLowerInvariant() == "true";
+                QrFieldMappingFormat = await repo.GetSettingAsync(FusionSettingsKeys.QrFieldMappingFormat, FusionSettingsDefaults.QrFieldMappingFormat);
+                QrFieldMappingValue = await repo.GetSettingAsync(FusionSettingsKeys.QrFieldMappingValue, FusionSettingsDefaults.QrFieldMappingValue);
+                LoadQrMappingRows(QrFieldMappingValue);
                 ReplaceAtCyclesError = WarnPercentError = null;
                 StatusText = $"Loaded. Days left < {expiredBelow} → Expired · {expiredBelow}–{near} → Near Expiry · > {near} → Fresh.";
             }
@@ -199,20 +306,54 @@ namespace ProWeighSuitePlatforms.ViewModels
                 await repo.SetSettingAsync(FusionSettingsKeys.TubReplaceAtCycles, replaceAt.ToString());
                 await repo.SetSettingAsync(FusionSettingsKeys.TubWarnPercent, warn.ToString(CultureInfo.InvariantCulture));
                 await repo.SetSettingAsync(FusionSettingsKeys.ZeroReturn, ZeroReturnEnabled ? "1" : "0");
+                await repo.SetSettingAsync(FusionSettingsKeys.QrEnabled, QrEnabled ? "1" : "0");
+                await repo.SetSettingAsync(FusionSettingsKeys.QrFieldMappingFormat, QrFieldMappingFormat);
+                await repo.SetSettingAsync(FusionSettingsKeys.QrFieldMappingValue, SerializeQrMappingRows());
                 var newSettings = await repo.GetSettingsAsync();
                 await _audit.LogFusionEventAsync(_username, "Fusion_Settings_Updated",
                     "FusionSettings", "fusion_settings",
                     $"Fusion settings saved: near-expiry {near} day(s), expired-below {expiredBelow} day(s), " +
-                    $"tub replace-at {replaceAt} cycles, warn {warn}%, zero return {(ZeroReturnEnabled ? "ON" : "OFF")}.",
+                    $"tub replace-at {replaceAt} cycles, warn {warn}%, zero return {(ZeroReturnEnabled ? "ON" : "OFF")}, " +
+                    $"QR inward {(QrEnabled ? "ON" : "OFF")} ({QrFieldMappingFormat}).",
                     AuditCategory.Configuration, AuditSeverity.Info,
                     JsonSerializer.Serialize(oldSettings), JsonSerializer.Serialize(newSettings));
-                StatusText = $"Saved all settings. Bands < {expiredBelow} → Expired · {expiredBelow}–{near} → Near Expiry · > {near} → Fresh; tubs replace at {replaceAt} cycles, warn at {warn}%; zero return {(ZeroReturnEnabled ? "ON" : "OFF")}.";
+                StatusText = $"Saved all settings. Bands < {expiredBelow} → Expired · {expiredBelow}–{near} → Near Expiry · > {near} → Fresh; tubs replace at {replaceAt} cycles, warn at {warn}%; zero return {(ZeroReturnEnabled ? "ON" : "OFF")}; QR inward {(QrEnabled ? "ON" : "OFF")} ({QrFieldMappingFormat}).";
             }
             catch (Exception ex)
             {
                 StatusText = $"Save failed: {ex.Message}";
                 await _audit.LogErrorAsync(_username, "Save Fusion settings", ex);
             }
+        }
+
+        private void LoadQrMappingRows(string value)
+        {
+            QrMappingRows.Clear();
+            if (string.IsNullOrWhiteSpace(value)) return;
+            var pairs = value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < pairs.Length; i += 2)
+            {
+                var payloadKey = pairs[i];
+                var transactionField = i + 1 < pairs.Length ? pairs[i + 1] : string.Empty;
+                QrMappingRows.Add(new QrMappingRow { PayloadKey = payloadKey, TransactionField = transactionField });
+            }
+        }
+
+        private string SerializeQrMappingRows()
+        {
+            var parts = new List<string>();
+            bool csv = QrFormatIsCsv;
+            int i = 1;
+            foreach (var row in QrMappingRows)
+            {
+                // Comma separated is positional: the payload key is the 1-based position.
+                // JSON keeps the user-entered payload key.
+                parts.Add(csv ? i.ToString() : row.PayloadKey);
+                if (!string.IsNullOrWhiteSpace(row.TransactionField))
+                    parts.Add(row.TransactionField);
+                i++;
+            }
+            return string.Join(",", parts);
         }
     }
 }

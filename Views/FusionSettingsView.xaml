@@ -1,12 +1,15 @@
 <UserControl x:Class="ProWeighSuitePlatforms.Views.FusionSettingsView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes">
+             xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
+             xmlns:vm="clr-namespace:ProWeighSuitePlatforms.ViewModels"
+             xmlns:converters="clr-namespace:ProWeighSuitePlatforms.Converters">
     <Border Style="{StaticResource PageBackgroundStyle}">
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                       CanContentScroll="False" PanningMode="VerticalOnly">
         <Grid>
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
@@ -118,12 +121,74 @@
                 </StackPanel>
             </Border>
 
-            <WrapPanel Grid.Row="4" Orientation="Horizontal" Margin="10,0,10,10">
+            <Border Grid.Row="4" Margin="10,0,10,10" Padding="12" Background="White" BorderBrush="{StaticResource CardBorderBrush}" BorderThickness="1" CornerRadius="10">
+                <StackPanel>
+                    <TextBlock Text="QR scanning for Inward Entry" FontWeight="SemiBold" FontSize="14" Foreground="#1c2430" Margin="0,0,0,8"/>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,8">
+                        <RadioButton Content="Yes (True)" GroupName="FusionQrEnabled" Margin="0,0,16,0" VerticalAlignment="Center"
+                                     IsChecked="{Binding QrEnabled}"
+                                     ToolTip="When ON, operators can scan a QR/ticket code to auto-fill the inward entry form."/>
+                        <RadioButton Content="No (False)" GroupName="FusionQrEnabled" VerticalAlignment="Center"
+                                     IsChecked="{Binding QrEnabled, Converter={StaticResource InverseBooleanConverter}}"
+                                     ToolTip="When OFF, QR scanning is disabled in Inward Entry."/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,8">
+                        <TextBlock Text="Format" FontSize="12" Foreground="#374151" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <RadioButton Content="Comma separated" GroupName="QrFormat" Margin="0,0,16,0" VerticalAlignment="Center"
+                                     IsChecked="{Binding QrFieldMappingFormat, Converter={StaticResource StringEqualsConverter}, ConverterParameter=Csv}"
+                                     ToolTip="CSV: payload key and transaction field alternate in a comma-separated list."/>
+                        <RadioButton Content="Json" GroupName="QrFormat" VerticalAlignment="Center"
+                                     IsChecked="{Binding QrFieldMappingFormat, Converter={StaticResource StringEqualsConverter}, ConverterParameter=Json}"
+                                     ToolTip="JSON: each payload key is looked up in the scanned document."/>
+                    </StackPanel>
+                    <TextBlock Text="Field mapping (payload key → transaction field)" FontWeight="SemiBold" FontSize="12" Foreground="#1c2430" Margin="0,8,0,4"/>
+                    <ItemsControl ItemsSource="{Binding QrMappingRows}" Margin="0,0,0,8">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,10,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Style="{StaticResource FormTextBoxStyle}" Text="{Binding PayloadKey, UpdateSourceTrigger=PropertyChanged}"
+                                             materialDesign:HintAssist.Hint="Payload key" Grid.Column="0" Margin="0,0,8,0"
+                                             Visibility="{Binding DataContext.QrFieldMappingFormat, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource FormatVisibilityConverter}, ConverterParameter=Json}"/>
+                                    <TextBlock Text="{Binding OrdinalLabel}" FontSize="13" Foreground="#1c2430" VerticalAlignment="Center" Grid.Column="0" Margin="0,0,8,0"
+                                               Visibility="{Binding DataContext.QrFieldMappingFormat, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource FormatVisibilityConverter}, ConverterParameter=Csv}"/>
+                                    <ComboBox Style="{StaticResource FormComboBoxStyle}" Grid.Column="1" Margin="0,0,8,0"
+                                              ItemsSource="{Binding DataContext.QrTransactionFields, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                              SelectedItem="{Binding TransactionField, UpdateSourceTrigger=PropertyChanged}"
+                                              materialDesign:HintAssist.Hint="Transaction field"/>
+                                    <Button Style="{StaticResource IconButtonStyle}" Grid.Column="2" Width="32"
+                                            ToolTip="Delete mapping row"
+                                            Command="{Binding DataContext.RemoveQrMappingCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                            CommandParameter="{Binding}">
+                                        <materialDesign:PackIcon Kind="Delete" Width="18" Height="18" Foreground="#C81E1E"/>
+                                    </Button>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <WrapPanel Orientation="Horizontal" Margin="0,0,0,8">
+                        <Button Content="+ Add mapping row" Style="{StaticResource PrimaryButtonStyle}"
+                                Command="{Binding AddQrMappingRowCommand}" Margin="0,0,8,0"/>
+                    </WrapPanel>
+                    <TextBlock Text="Each row maps a QR payload to an inward form field. JSON: enter the payload key (e.g. ticket_no). Comma separated: payload is read by position (1st, 2nd, 3rd…). Default: ticket_no→TicketNo, supplier→Supplier, bay→Bay, material→Material, weight_kg→WeightKg, coconut_count→CoconutCount, shelf_life_days→ShelfLifeDays, inward_date→InwardDate." FontSize="11" Foreground="#5b6472" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                </StackPanel>
+            </Border>
+
+            <WrapPanel Grid.Row="5" Orientation="Horizontal" Margin="10,0,10,10">
                 <Button Style="{StaticResource PrimaryButtonStyle}" Content="Save all settings" Command="{Binding SaveCommand}" Margin="0,0,8,4"/>
                 <Button Margin="0,0,0,4" Style="{StaticResource SecondaryButtonStyle}" Content="Refresh" Command="{Binding RefreshCommand}"/>
             </WrapPanel>
 
-            <TextBlock Grid.Row="5" Text="{Binding StatusText}" Foreground="#5b6472" Margin="10,0,10,8" TextWrapping="Wrap"/>
+            <TextBlock Grid.Row="6" Text="{Binding StatusText}" Foreground="#5b6472" Margin="10,0,10,8" TextWrapping="Wrap"/>
         </Grid>
         </ScrollViewer>
     </Border>

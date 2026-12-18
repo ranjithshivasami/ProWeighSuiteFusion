@@ -190,4 +190,5 @@ public string UpdateFeedPath { get; set; } = @"C:\ProWeighSuitePlatformsUpdates"
 
         public bool IsEnabled => !string.Equals(Brand, "None", StringComparison.OrdinalIgnoreCase);
     }
+
 }

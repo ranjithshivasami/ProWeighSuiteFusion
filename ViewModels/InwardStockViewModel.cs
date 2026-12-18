@@ -16,6 +16,8 @@ using ProWeighSuitePlatforms.Configuration;
 using ProWeighSuitePlatforms.Data;
 using ProWeighSuitePlatforms.Security;
 using ProWeighSuitePlatforms.Services;
+using ProWeighSuitePlatforms.Services.Scanners;
+using System.Text.Json;
 
 using ProWeighSuitePlatforms.Models;
 namespace ProWeighSuitePlatforms.ViewModels
@@ -265,6 +267,31 @@ namespace ProWeighSuitePlatforms.ViewModels
         public ICommand ImportCsvCommand { get; }
         public ICommand DownloadTemplateCommand { get; }
         public ICommand ExportInwardsCommand { get; }
+        public ICommand ScanQrCommand { get; }
+        public ICommand CancelQrCommand { get; }
+
+        private bool _qrScanning;
+        public bool QrScanning
+        {
+            get => _qrScanning;
+            set
+            {
+                if (SetProperty(ref _qrScanning, value))
+                {
+                    RaisePropertyChanged(nameof(QrScanButtonText));
+                    System.Windows.Input.CommandManager.InvalidateRequerySuggested();
+                }
+            }
+        }
+        public string QrScanButtonText => QrScanning ? "Scanning… (press Cancel)" : "Scan QR";
+
+        private string _lastQrLabel = string.Empty;
+        public string LastQrLabel { get => _lastQrLabel; private set => SetProperty(ref _lastQrLabel, value); }
+
+        private string _qrScanStatus = string.Empty;
+        public string QrScanStatus { get => _qrScanStatus; private set => SetProperty(ref _qrScanStatus, value); }
+
+        private bool _qrSubscribed;
 
         public InwardStockViewModel(string username = "System", ICurrentUserContext? main = null)
         {
@@ -284,6 +311,8 @@ namespace ProWeighSuitePlatforms.ViewModels
             ImportCsvCommand = new ViewModels.RelayCommand(async _ => await ImportCsvAsync(), _ => CanImportInward);
             DownloadTemplateCommand = new ViewModels.RelayCommand(_ => DownloadTemplate(), _ => CanDownloadInwardTemplate);
             ExportInwardsCommand = new ViewModels.RelayCommand(async _ => await ExportCsvAsync(), _ => CanExportInward);
+            ScanQrCommand = new ViewModels.RelayCommand(async _ => await ToggleQrScanningAsync(), _ => !QrScanning);
+            CancelQrCommand = new ViewModels.RelayCommand(_ => CancelQrScanning(), _ => QrScanning);
             _ = LoadAsync();
         }
 
@@ -717,6 +746,246 @@ namespace ProWeighSuitePlatforms.ViewModels
                 StatusText = $"Save failed: {ex.Message}";
                 await _audit.LogErrorAsync(_username, "Update Fusion inward", ex);
             }
+        }
+
+        // ===== QR scanning for inward entry =====
+        private async Task ToggleQrScanningAsync()
+        {
+            try
+            {
+                var svc = ScannerServiceLocator.Current;
+                if (svc == null)
+                {
+                    QrScanStatus = "Scanner service not available.";
+                    return;
+                }
+                if (_qrSubscribed) return;
+
+                // Load QR settings from Fusion settings
+                var (qrEnabled, _, qrPairs) = await LoadQrSettingsAsync();
+                if (!qrEnabled)
+                {
+                    QrScanStatus = "QR scanning is disabled. Enable it in Fusion settings first.";
+                    return;
+                }
+                if (qrPairs == null || qrPairs.Count == 0)
+                {
+                    QrScanStatus = "QR field mapping is not configured in Fusion settings.";
+                    return;
+                }
+
+                svc.BarcodeScanned -= OnQrBarcodeScanned;
+                svc.BarcodeScanned += OnQrBarcodeScanned;
+                _qrSubscribed = true;
+                QrScanning = true;
+                LastQrLabel = string.Empty;
+                QrScanStatus = "Waiting for QR scan… scan a code now.";
+            }
+            catch (Exception ex)
+            {
+                QrScanStatus = $"QR scan start failed: {ex.Message}";
+            }
+        }
+
+        private void CancelQrScanning()
+        {
+            try
+            {
+                var svc = ScannerServiceLocator.Current;
+                if (svc != null && _qrSubscribed)
+                    svc.BarcodeScanned -= OnQrBarcodeScanned;
+            }
+            catch { }
+            _qrSubscribed = false;
+            QrScanning = false;
+            QrScanStatus = "QR scanning cancelled.";
+        }
+
+        private void OnQrBarcodeScanned(object? sender, ScannerBarcodeEventArgs? e)
+        {
+            try
+            {
+                if (e == null) return;
+                string label = e.Label ?? string.Empty;
+                string raw = e.RawHex ?? string.Empty;
+                string data = (label.Trim().Length > 0 ? label : raw).Trim();
+                if (string.IsNullOrWhiteSpace(data)) return;
+
+                // Debounce duplicate scans within 800ms
+                var now = DateTime.Now;
+                if (string.Equals(data, _lastQrLabel, StringComparison.OrdinalIgnoreCase)
+                    && (now - _lastQrScanAt).TotalMilliseconds < 800)
+                    return;
+                _lastQrLabel = data;
+                _lastQrScanAt = now;
+
+                _ = ApplyQrToFormAsync(data);
+            }
+            catch { }
+        }
+        private DateTime _lastQrScanAt = DateTime.MinValue;
+
+        // QR settings for inward entry are stored in Fusion settings (fusion_settings).
+        // Persisted as a flat list: payloadKey1,field1,payloadKey2,field2,...
+        private async Task<(bool Enabled, string Format, List<(string Payload, string Field)> Pairs)> LoadQrSettingsAsync()
+        {
+            var repo = new FusionRepository(AppConfigurationManager.GetDatabasePath());
+            var enabledRaw = await repo.GetSettingAsync(FusionSettingsKeys.QrEnabled, FusionSettingsDefaults.QrEnabled.ToString());
+            bool enabled = enabledRaw.Trim().ToLowerInvariant() == "true";
+            var format = await repo.GetSettingAsync(FusionSettingsKeys.QrFieldMappingFormat, FusionSettingsDefaults.QrFieldMappingFormat);
+            var value = await repo.GetSettingAsync(FusionSettingsKeys.QrFieldMappingValue, FusionSettingsDefaults.QrFieldMappingValue);
+            var pairs = ParseQrMappingPairs(value);
+            return (enabled, format, pairs);
+        }
+
+        private static List<(string Payload, string Field)> ParseQrMappingPairs(string value)
+        {
+            var pairs = new List<(string Payload, string Field)>();
+            if (string.IsNullOrWhiteSpace(value)) return pairs;
+            var tokens = value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i + 1 < tokens.Length; i += 2)
+                pairs.Add((tokens[i], tokens[i + 1]));
+            return pairs;
+        }
+
+        private async Task ApplyQrToFormAsync(string qrData)
+        {
+            try
+            {
+                var (_, format, qrPairs) = await LoadQrSettingsAsync();
+                if (qrPairs == null || qrPairs.Count == 0)
+                {
+                    SetQrScanStatus("QR field mapping not configured in Fusion settings.");
+                    return;
+                }
+
+                Dictionary<string, string> fields;
+                if (string.Equals(format, "Json", StringComparison.OrdinalIgnoreCase))
+                    fields = ParseQrJson(qrData, qrPairs);
+                else
+                    fields = ParseQrCsv(qrData, qrPairs);
+
+                if (fields.Count == 0)
+                {
+                    SetQrScanStatus("QR data did not match the configured field mapping.");
+                    return;
+                }
+
+                var disp = Application.Current?.Dispatcher;
+                Action apply = () =>
+                {
+                    // Populate form fields from mapped QR data. Bay and Shelf Life
+                    // are intentionally left for manual entry by the operator.
+                    if (fields.TryGetValue("TicketNo", out var ticket)) TicketNo = ticket;
+                    if (fields.TryGetValue("Supplier", out var supplier)) SupplierName = supplier;
+                    if (fields.TryGetValue("Material", out var material)) MaterialName = material;
+                    if (fields.TryGetValue("WeightKg", out var weightStr)
+                        && double.TryParse(weightStr, NumberStyles.Number, CultureInfo.InvariantCulture, out var w))
+                        WeightKgText = w.ToString("0.###", CultureInfo.InvariantCulture);
+                    if (fields.TryGetValue("CoconutCount", out var countStr)
+                        && long.TryParse(countStr, NumberStyles.Number, CultureInfo.InvariantCulture, out var c))
+                        CountText = c.ToString("0", CultureInfo.InvariantCulture);
+                    // InwardDate: if provided in QR, parse it; otherwise leave for user.
+                    if (fields.TryGetValue("InwardDate", out var dateStr)
+                        && DateTime.TryParseExact(dateStr, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                        InwardDate = parsedDate;
+
+                    // Recalculate derived fields (APW, Best Before, Condition)
+                    Recalc();
+
+                    QrScanning = false;
+                    _qrSubscribed = false;
+                    var svc = ScannerServiceLocator.Current;
+                    if (svc != null)
+                        svc.BarcodeScanned -= OnQrBarcodeScanned;
+
+                    QrScanStatus = $"QR scanned. Fields auto-filled: {string.Join(", ", fields.Keys)}. Bay and Shelf Life still need manual entry.";
+                    LastQrLabel = qrData;
+                };
+                if (disp != null && !disp.CheckAccess())
+                    disp.InvokeAsync(apply);
+                else
+                    apply();
+            }
+            catch (Exception ex)
+            {
+                SetQrScanStatus($"QR apply failed: {ex.Message}");
+            }
+        }
+
+        private void SetQrScanStatus(string status)
+        {
+            var disp = Application.Current?.Dispatcher;
+            Action set = () => QrScanStatus = status;
+            if (disp != null && !disp.CheckAccess())
+                disp.InvokeAsync(set);
+            else
+                set();
+        }
+
+        // ---- Field mapping parsers ----
+        // Mapping is a list of (payload key → transaction field) pairs.
+        // CSV positional: position i of the QR record maps to pairs[i].Field.
+        private static Dictionary<string, string> ParseQrCsv(string qrData, List<(string Payload, string Field)> pairs)
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var values = qrData.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < pairs.Count && i < values.Length; i++)
+            {
+                var col = NormalizeQrColumnKey(pairs[i].Field);
+                if (!string.IsNullOrEmpty(col) && !result.ContainsKey(col))
+                    result[col] = values[i];
+            }
+            return result;
+        }
+
+        // JSON keyname: {"ticket_no":"TICKET-001","supplier":"Sri Murugan",...}
+        // Each payload key is looked up in the JSON document and stored under its transaction field.
+        private static Dictionary<string, string> ParseQrJson(string qrData, List<(string Payload, string Field)> pairs)
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var doc = JsonDocument.Parse(qrData);
+                foreach (var (payload, field) in pairs)
+                {
+                    var col = NormalizeQrColumnKey(field);
+                    if (string.IsNullOrEmpty(col)) continue;
+                    // Try exact keyname first, then common aliases
+                    var lookupKeys = new[] { payload, payload.ToLowerInvariant() };
+                    foreach (var prop in doc.RootElement.EnumerateObject())
+                    {
+                        var propName = prop.Name;
+                        if (lookupKeys.Any(k => string.Equals(propName, k, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            result[col] = prop.Value.ValueKind == JsonValueKind.String
+                                ? prop.Value.GetString() ?? string.Empty
+                                : prop.Value.ToString() ?? string.Empty;
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return result;
+        }
+
+        // Normalize a mapping key to our inward column name (handles common aliases).
+        private static string NormalizeQrColumnKey(string key)
+        {
+            var k = (key ?? string.Empty).Trim().ToLowerInvariant();
+            return k switch
+            {
+                "ticketno" or "ticket" or "ticket_no" or "ticket-no" => "TicketNo",
+                "inwarddate" or "date" or "inward_date" or "inward-date" => "InwardDate",
+                "supplier" or "suppliername" or "supplier_name" => "Supplier",
+                "bay" or "bayid" or "bay_id" or "bay-number" or "baynumber" => "Bay",
+                "material" or "materialname" or "material_name" => "Material",
+                "shelflifedays" or "shelflife" or "shelf_life" or "shelf-life" => "ShelfLifeDays",
+                "weightkg" or "weight" or "weight_kg" => "WeightKg",
+                "coconutcount" or "count" or "nuts" or "coconut_count" => "CoconutCount",
+                _ => string.Empty
+            };
         }
 
         private void UpdatePagedData()

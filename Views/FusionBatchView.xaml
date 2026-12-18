@@ -252,12 +252,14 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Grid.Column="0" Text="Supplier" FontSize="12" Foreground="#6f7f79" Margin="0,0,8,0"/>
                             <TextBlock Grid.Column="1" Text="Product weight (kg)" FontSize="12" Foreground="#6f7f79" Margin="0,0,8,0"/>
-                            <TextBlock Grid.Column="2" Text="Available" FontSize="12" Foreground="#6f7f79" Margin="0,0,8,0"/>
-                            <TextBlock Grid.Column="3" Text="Loads" FontSize="12" Foreground="#6f7f79" Margin="0,0,8,0"/>
+                            <TextBlock Grid.Column="2" Text="Tub color" FontSize="12" Foreground="#6f7f79" Margin="0,0,8,0"/>
+                            <TextBlock Grid.Column="3" Text="Available" FontSize="12" Foreground="#6f7f79" Margin="0,0,8,0"/>
+                            <TextBlock Grid.Column="4" Text="Loads" FontSize="12" Foreground="#6f7f79" Margin="0,0,8,0"/>
                         </Grid>
                         <TextBlock Text="{Binding ManualSummary}" FontSize="13" FontWeight="SemiBold" Foreground="#111827" Margin="0,0,0,6" TextWrapping="Wrap"/>
                         <ItemsControl ItemsSource="{Binding ManualRows}">
@@ -270,13 +272,15 @@
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
                                             <ComboBox Grid.Column="0" Style="{StaticResource FormComboBoxStyle}" ItemsSource="{Binding DataContext.SupplierNames, RelativeSource={RelativeSource AncestorType=UserControl}}" SelectedItem="{Binding Supplier}" Margin="0,0,8,0"/>
                                             <TextBox Grid.Column="1" Style="{StaticResource FormTextBoxStyle}" Text="{Binding WeightText, UpdateSourceTrigger=PropertyChanged}" behaviors:NumericInputBehavior.Mode="Decimal" Margin="0,0,8,0"/>
-                                            <TextBlock Grid.Column="2" Text="{Binding AvailableText}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                            <TextBlock Grid.Column="3" Text="{Binding LoadsText}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,0"/>
-                                            <Button Grid.Column="4" Style="{StaticResource SecondaryButtonStyle}" Background="{StaticResource ErrorRedBrush}" BorderBrush="{StaticResource ErrorRedBrush}" Foreground="White" Content="Remove" Padding="10,2" Command="{Binding DataContext.RemoveRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding}"/>
+                                            <ComboBox Grid.Column="2" Style="{StaticResource FormComboBoxStyle}" ItemsSource="{Binding AvailableColors}" SelectedItem="{Binding Color, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,8,0"/>
+                                            <TextBlock Grid.Column="3" Text="{Binding AvailableText}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                            <TextBlock Grid.Column="4" Text="{Binding LoadsText}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,0"/>
+                                            <Button Grid.Column="5" Style="{StaticResource SecondaryButtonStyle}" Background="{StaticResource ErrorRedBrush}" BorderBrush="{StaticResource ErrorRedBrush}" Foreground="White" Content="Remove" Padding="10,2" Command="{Binding DataContext.RemoveRowCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding}"/>
                                         </Grid>
                                         <TextBlock Text="{Binding ErrorText}" Foreground="#C81E1E" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0" Visibility="{Binding ErrorText, Converter={StaticResource NullToVisibilityConverter}}"/>
                                     </StackPanel>
@@ -367,8 +371,8 @@
                 </Grid>
             </Border>
 
-            <TextBlock Grid.Row="2" Text="3. Tub assignment (held until the batch is completed)" FontWeight="SemiBold" FontSize="14" Foreground="#111827" Margin="4,0,4,4"/>
-            <ItemsControl Grid.Row="3" Margin="4,0,4,8" ItemsSource="{Binding AssignGroups}">
+            <TextBlock Grid.Row="2" Text="3. Tub assignment (held until the batch is completed)" FontWeight="SemiBold" FontSize="14" Foreground="#111827" Margin="4,0,4,4" Visibility="{Binding IsTubAssignmentVisible, Converter={StaticResource BoolToVisibilityConverter}}"/>
+            <ItemsControl Grid.Row="3" Margin="4,0,4,8" ItemsSource="{Binding AssignGroups}" Visibility="{Binding IsTubAssignmentVisible, Converter={StaticResource BoolToVisibilityConverter}}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate><WrapPanel Orientation="Horizontal"/></ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>

@@ -11,6 +11,11 @@ namespace ProWeighSuitePlatforms.Views
         public InwardStockView()
         {
             InitializeComponent();
+            Unloaded += (_, _) =>
+            {
+                if (DataContext is InwardStockViewModel vm && vm.QrScanning)
+                    vm.CancelQrCommand.Execute(null);
+            };
         }
 
         private void InwardConfigButton_Click(object sender, RoutedEventArgs e)

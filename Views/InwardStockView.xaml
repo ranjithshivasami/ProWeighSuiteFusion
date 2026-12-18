@@ -80,6 +80,7 @@
                 </Trigger>
             </Style.Triggers>
         </Style>
+        <converters:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibilityConverter"/>
     </UserControl.Resources>
     <Border Style="{StaticResource PageBackgroundStyle}" Padding="8,12" behaviors:AutoFocusBehavior.IsEnabled="True">
      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
@@ -287,12 +288,18 @@
                         </UniformGrid>
                         <DockPanel LastChildFill="False" Margin="6,4,6,0">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,0">
-                                <Button VerticalAlignment="Center" Style="{StaticResource PrimaryButtonStyle}" Content="{Binding SubmitButtonText}" Command="{Binding SaveCommand}"/>
+                                <Button VerticalAlignment="Center" Style="{StaticResource SecondaryButtonStyle}" Content="{Binding QrScanButtonText}" Command="{Binding ScanQrCommand}"
+                                        Visibility="{Binding QrScanning, Converter={StaticResource InverseBoolToVisibilityConverter}}"/>
+                                <Button Margin="8,0,0,0" VerticalAlignment="Center" Style="{StaticResource SecondaryButtonStyle}" Content="Cancel Scan" Command="{Binding CancelQrCommand}"
+                                        Visibility="{Binding QrScanning, Converter={StaticResource BoolToVisibilityConverter}}"/>
+                                <Button Margin="8,0,0,0" VerticalAlignment="Center" Style="{StaticResource PrimaryButtonStyle}" Content="{Binding SubmitButtonText}" Command="{Binding SaveCommand}"/>
                                 <Button Margin="8,0,0,0" VerticalAlignment="Center" Style="{StaticResource SecondaryButtonStyle}" Content="Cancel" Command="{Binding CancelEditCommand}"
                                         Visibility="{Binding IsEditing, Converter={StaticResource BoolToVisibilityConverter}}"/>
                                 <Button Margin="8,0,0,0" VerticalAlignment="Center" Style="{StaticResource SecondaryButtonStyle}" Content="Refresh" Command="{Binding RefreshCommand}"/>
                             </StackPanel>
                         </DockPanel>
+                        <TextBlock DockPanel.Dock="Bottom" Text="{Binding QrScanStatus}" FontSize="11" Foreground="#1976D2" Margin="0,6,0,0" TextWrapping="Wrap"
+                                   Visibility="{Binding QrScanStatus, Converter={StaticResource NullToVisibilityConverter}}"/>
                     </StackPanel>
                 </Border>
             </Grid>
