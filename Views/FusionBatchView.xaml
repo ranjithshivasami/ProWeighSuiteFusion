@@ -348,7 +348,31 @@
                             <DataGridTextColumn Header="Weight kg" Binding="{Binding WeightKg, StringFormat=N0}" Width="95" MinWidth="95">
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Header="Tub colour" Binding="{Binding Colour}" Width="90" MinWidth="100"/>
+                            <DataGridTextColumn Header="Weight kg" Binding="{Binding WeightKg, StringFormat=N0}" Width="95" MinWidth="95">
+                                <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
+                            </DataGridTextColumn>
+                            <DataGridTemplateColumn Header="Tub colour" Width="90" MinWidth="100" SortMemberPath="Colour">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Ellipse Width="12" Height="12" Margin="0,0,6,0">
+                                                <Ellipse.Style>
+                                                    <Style TargetType="Ellipse">
+                                                        <Setter Property="Fill" Value="#9E9E9E"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Colour}" Value="Orange"><Setter Property="Fill" Value="#f28c1e"/></DataTrigger>
+                                                            <DataTrigger Binding="{Binding Colour}" Value="Blue"><Setter Property="Fill" Value="#2f7fe0"/></DataTrigger>
+                                                            <DataTrigger Binding="{Binding Colour}" Value="Mixed"><Setter Property="Fill" Value="#7b61ff"/></DataTrigger>
+                                                            <DataTrigger Binding="{Binding Colour}" Value="Virtual"><Setter Property="Fill" Value="#9E9E9E"/></DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Ellipse.Style>
+                                            </Ellipse>
+                                            <TextBlock Text="{Binding Colour}" FontSize="11" Foreground="#6f7f79" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
                             <DataGridTextColumn Header="Tubs in pool" Binding="{Binding TubsInPool}" Width="95" MinWidth="95">
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>

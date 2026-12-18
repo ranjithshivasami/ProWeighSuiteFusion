@@ -330,6 +330,14 @@
                     <DataGrid.RowStyle>
                         <Style TargetType="DataGridRow" BasedOn="{StaticResource AppDataGridRowStyle}">
                             <Setter Property="MinHeight" Value="46"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                    <Setter Property="Background" Value="#FFF3E0"/>
+                                    <Setter Property="BorderBrush" Value="#f28c1e"/>
+                                    <Setter Property="BorderThickness" Value="0,0,0,2"/>
+                                    <Setter Property="FontWeight" Value="Bold"/>
+                                </DataTrigger>
+                            </Style.Triggers>
                         </Style>
                     </DataGrid.RowStyle>
                     <DataGrid.CellStyle>
@@ -371,6 +379,28 @@
                                 <Style TargetType="TextBlock" BasedOn="{StaticResource GridCellTextRightStyle}"/>
                             </DataGridTextColumn.ElementStyle>
                         </DataGridTextColumn>
+                        <DataGridTemplateColumn Header="Tub colour" Width="95" SortMemberPath="Lot.LotColor">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="12" Height="12" Margin="0,0,6,0">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Fill" Value="#9E9E9E"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding LotColor}" Value="Orange"><Setter Property="Fill" Value="#f28c1e"/></DataTrigger>
+                                                        <DataTrigger Binding="{Binding LotColor}" Value="Blue"><Setter Property="Fill" Value="#2f7fe0"/></DataTrigger>
+                                                        <DataTrigger Binding="{Binding LotColor}" Value="Mixed"><Setter Property="Fill" Value="#7b61ff"/></DataTrigger>
+                                                        <DataTrigger Binding="{Binding LotColor}" Value="Virtual"><Setter Property="Fill" Value="#9E9E9E"/></DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+                                        <TextBlock Text="{Binding LotColor}" FontSize="11" Foreground="#6f7f79" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
                         <DataGridTemplateColumn Header="Progress" Width="150" IsReadOnly="True" SortMemberPath="ProgressPct">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>

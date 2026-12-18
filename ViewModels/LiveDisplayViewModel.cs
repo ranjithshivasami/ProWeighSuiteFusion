@@ -17,6 +17,8 @@ namespace ProWeighSuitePlatforms.ViewModels
     {
         public string Lot { get; set; } = string.Empty;
         public string Supplier { get; set; } = string.Empty;
+        public string LotColor { get; set; } = string.Empty;   // Orange / Blue / Mixed / Virtual
+        public bool IsActive { get; set; }                    // true for the active transaction lot
         public string AchievedWeight { get; set; } = string.Empty;
         public string DonePlan { get; set; } = string.Empty;
         public double Pct { get; set; }
@@ -44,6 +46,9 @@ namespace ProWeighSuitePlatforms.ViewModels
         public string NutsText { get => _nutsText; private set => SetProperty(ref _nutsText, value); }
         private string _tatText = "-";
         public string TatText { get => _tatText; private set => SetProperty(ref _tatText, value); }
+
+        private string _activeLotNo = string.Empty;
+        public string ActiveLotNo { get => _activeLotNo; private set => SetProperty(ref _activeLotNo, value); }
 
         public ObservableCollection<LiveDisplayLot> Lots { get; } = new();
 
@@ -167,17 +172,32 @@ namespace ProWeighSuitePlatforms.ViewModels
                 NutsText = $"{lots.Sum(l => ActualNuts(l, batch)):N0}";
                 TatText = FusionLiveViewModel.FDur(tot);
                 Lots.Clear();
+                // Active lot = first incomplete, non-paused lot (the one the next weigh
+                // would target). Used to highlight the active transaction lot row.
+                var activeLot = lots.FirstOrDefault(l => !l.IsCompleted && !l.IsPaused);
+                ActiveLotNo = activeLot?.LotNo ?? string.Empty;
+                int lotIndex = 0;
                 foreach (var l in lots)
+                {
+                    // Derive tub colour when the persisted value is empty: first lot Orange,
+                    // second lot Blue, rest Mixed (mirrors the batch planner).
+                    string colour = string.IsNullOrWhiteSpace(l.Colour)
+                        ? lotIndex switch { 0 => "Orange", 1 => "Blue", _ => "Mixed" }
+                        : l.Colour;
                     Lots.Add(new LiveDisplayLot
                     {
                         Lot = l.LotNo,
                         Supplier = l.SupplierName,
+                        LotColor = colour,
+                        IsActive = string.Equals(l.LotNo, ActiveLotNo, StringComparison.OrdinalIgnoreCase),
                         AchievedWeight = $"{l.DoneKg:N0} kg",
                         DonePlan = $"{l.DoneTubs:N0} / {l.Tubs:N0}",
                         Pct = l.WeightKg > 0
                             ? Math.Min(100, l.DoneKg / l.WeightKg * 100)
                             : (l.Tubs > 0 ? Math.Min(100, (double)l.DoneTubs / l.Tubs * 100) : 0),
                     });
+                    lotIndex++;
+                }
             }
             catch
             {
